@@ -4266,7 +4266,6 @@ mod tests {
     }
 
     fn count_prepared_render_ops(
-        manager: &WindowManager,
         prepared: PreparedDamageCandidates,
         ordered: &[RenderElement],
     ) -> usize {
@@ -4311,7 +4310,6 @@ mod tests {
                     .saturating_add(if frame_damaged { 3 } else { 0 });
             }
         }
-        let _ = manager;
         count
     }
 
@@ -4532,7 +4530,7 @@ mod tests {
         }
 
         if stats.overflow_fallback {
-            stats.raw_operations = count_prepared_render_ops(manager, prepared, ordered);
+            stats.raw_operations = count_prepared_render_ops(prepared, ordered);
             output.reset_clip();
             let _ = manager.composite_prepared_candidate_region(
                 output,
