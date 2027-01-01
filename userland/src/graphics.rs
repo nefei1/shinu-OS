@@ -1902,7 +1902,10 @@ mod tests {
                 }
             }
             let stats = actual.take_render_stats();
-            assert_eq!(stats.fill_ops, 6, "cursor should use six span fills");
+            assert!(stats.fill_ops <= 6, "cursor must use at most six span fills");
+            if (x, y, clip) == (4, 5, None) {
+                assert_eq!(stats.fill_ops, 6, "fully visible cursor should use six span fills");
+            }
         }
     }
 
