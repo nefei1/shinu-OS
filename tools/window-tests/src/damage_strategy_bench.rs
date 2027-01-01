@@ -1315,6 +1315,9 @@ fn bounded_render_operation_batching_matches_direct_retained_composition() {
     compose_direct_scene(&windows, &damages, cursor, &source, &mut direct);
     let stats = compose_batched_scene(&windows, &damages, cursor, &source, &mut batched);
     assert_eq!(batched, direct);
+    let direct_stats = compose_direct_scene(&windows, &damages, cursor, &source, &mut vec![0u32; WIDTH * HEIGHT]);
+    assert_eq!(stats.pixels_touched, direct_stats.pixels_touched);
+    assert_eq!(stats.bytes_touched, direct_stats.bytes_touched);
     assert!(stats.peak_bytes <= MAX_RENDER_DAMAGE_REGIONS * size_of::<RenderBatch>() + 3 * size_of::<RenderOp>());
     assert_eq!(stats.fallback_regions, 0);
 }
@@ -1382,7 +1385,7 @@ fn report_bounded_render_operation_batching_costs() {
         .map(|index| (index as u32 * 29) & 0x00FF_FFFF)
         .collect();
     println!(
-        "{:<22} {:>12} {:>12} {:>12} {:>12} {:>10} {:>10} {:>12} {:>10} {:>10} {:>12}",
+        "{:<22} {:>12} {:>12} {:>12} {:>12} {:>10} {:>10} {:>12} {:>10} {:>10} {:>12} {:>12} {:>12}",
         "workload",
         "direct ns",
         "batch setup ns",
@@ -1393,6 +1396,8 @@ fn report_bounded_render_operation_batching_costs() {
         "candidates",
         "fallbacks",
         "scratch KiB",
+        "pixels",
+        "bytes",
         "pixel check"
     );
     for (name, windows, damages, cursor) in render_batch_traces() {
@@ -1438,7 +1443,7 @@ fn report_bounded_render_operation_batching_costs() {
         }
         assert_eq!(direct_checksum, batch_checksum);
         println!(
-            "{:<22} {:>12} {:>12} {:>12} {:>12} {:>10} {:>10} {:>12} {:>10} {:>10.2} {:>12}",
+            "{:<22} {:>12} {:>12} {:>12} {:>12} {:>10} {:>10} {:>12} {:>10} {:>10.2} {:>12} {:>12} {:>12}",
             name,
             percentile_ns(&mut direct_samples, 50),
             percentile_ns(&mut setup_samples, 50),
@@ -1449,6 +1454,8 @@ fn report_bounded_render_operation_batching_costs() {
             final_stats.candidates_examined,
             final_stats.fallback_regions,
             final_stats.peak_bytes as f64 / 1024.0,
+            final_stats.pixels_touched,
+            final_stats.bytes_touched,
             direct_checksum
         );
     }
