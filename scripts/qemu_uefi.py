@@ -253,7 +253,7 @@ def main() -> int:
             parser.exit(2, f"UEFI QEMU: could not create temporary VARS image: {error}\\n")
     print(f"OVMF CODE: {code}", flush=True)
     print(f"OVMF VARS template: {template}", flush=True)
-    print(f"Writable OVMF VARS: {args.vars_image}", flush=True)
+    print(f"Writable OVMF VARS: {fresh_vars or args.vars_image}", flush=True)
     try:
         return subprocess.run(command, check=False).returncode
     except FileNotFoundError:
