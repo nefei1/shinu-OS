@@ -946,6 +946,58 @@ fn scanline_fragmented_rows_coalesce_without_scanning_prior_output() {
 }
 
 #[test]
+fn scanline_spans_preserve_coverage_across_insertion_orders_and_capacity_fallback() {
+    let spans = [
+        rect(90, 0, 20, 1),
+        rect(10, 0, 20, 1),
+        rect(25, 0, 20, 1),
+        rect(500, 0, 2, 1),
+        rect(600, 0, 10, 1),
+        rect(610, 0, 10, 1),
+    ];
+    let actual = coverage(&spans);
+
+    // Exercise both forward and reverse insertion from every rotation. This
+    // covers out-of-order insertion, overlap, and edge-adjacent coalescing.
+    for offset in 0..spans.len() {
+        for reverse in [false, true] {
+            let mut damage = ScanlineDamage::new();
+            for index in 0..spans.len() {
+                let rotated = (offset + index) % spans.len();
+                let selected = if reverse {
+                    spans.len() - 1 - rotated
+                } else {
+                    rotated
+                };
+                damage.mark(spans[selected]);
+            }
+            metrics(&damage.output(), &actual);
+        }
+    }
+
+    // The seventeenth disjoint span must conservatively promote the row to a
+    // full-width span rather than dropping any previously recorded damage.
+    let overflow: Vec<Rect> = (0..=SCANLINE_SPANS)
+        .map(|index| rect(index * 70, 0, 4, 1))
+        .collect();
+    let mut damage = ScanlineDamage::new();
+    for span in &overflow {
+        damage.mark(*span);
+    }
+    let output = damage.output();
+    assert_eq!(
+        output,
+        vec![Rect {
+            left: 0,
+            top: 0,
+            right: WIDTH as u16,
+            bottom: 1,
+        }]
+    );
+    metrics(&output, &coverage(&overflow));
+}
+
+#[test]
 fn adaptive_damage_promotes_dense_regions_but_preserves_sparse_damage() {
     let dense = [
         rect(0, 0, WIDTH * 3 / 16, HEIGHT),
