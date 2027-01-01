@@ -1302,7 +1302,7 @@ fn bounded_render_operation_batching_matches_direct_retained_composition() {
     let windows: Vec<_> = (0..64).map(scene_window).collect();
     let damages = [
         rect(0, 0, 500, 300),
-        rect(300, 180, 640, 420),
+        rect(520, 180, 640, 420),
         rect(1100, 700, 180, 100),
     ];
     let cursor = rect(640, 400, 12, 12);
