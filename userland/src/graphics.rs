@@ -1174,6 +1174,81 @@ mod tests {
     }
 
     #[test]
+    fn copy_rect_clipping_matches_scalar_reference_across_origins_and_sizes() {
+        let source: alloc::vec::Vec<u32> = (0..48).map(|value| 0x0001_0000 + value).collect();
+        let destination_origins = [-2, 0, 4];
+        let source_origins = [0usize, 2];
+        let extents = [1usize, 3];
+        let clips = [None, Some((1usize, 1usize, 6usize, 5usize))];
+
+        for &dest_y in &destination_origins {
+            for &dest_x in &destination_origins {
+                for &source_y in &source_origins {
+                    for &source_x in &source_origins {
+                        for &height in &extents {
+                            for &width in &extents {
+                                for &clip in &clips {
+                                    let mut canvas = Canvas::new(7, 6, 7 * 6 * 4).unwrap();
+                                    if let Some((left, top, right, bottom)) = clip {
+                                        canvas.set_clip_rect(
+                                            left,
+                                            top,
+                                            right - left,
+                                            bottom - top,
+                                        );
+                                    }
+
+                                    assert!(canvas.copy_rect_from_slice(
+                                        dest_x,
+                                        dest_y,
+                                        &source,
+                                        8,
+                                        source_x,
+                                        source_y,
+                                        width,
+                                        height,
+                                    ));
+
+                                    for y in 0..6usize {
+                                        for x in 0..7usize {
+                                            let in_clip = clip.is_none_or(
+                                                |(left, top, right, bottom)| {
+                                                    (left..right).contains(&x)
+                                                        && (top..bottom).contains(&y)
+                                                },
+                                            );
+                                            let source_x_at_pixel =
+                                                x as i32 - dest_x + source_x as i32;
+                                            let source_y_at_pixel =
+                                                y as i32 - dest_y + source_y as i32;
+                                            let inside_copy = in_clip
+                                                && (dest_x..dest_x + width as i32)
+                                                    .contains(&(x as i32))
+                                                && (dest_y..dest_y + height as i32)
+                                                    .contains(&(y as i32));
+                                            let expected = if inside_copy {
+                                                source[source_y_at_pixel as usize * 8
+                                                    + source_x_at_pixel as usize]
+                                            } else {
+                                                0
+                                            };
+                                            assert_eq!(
+                                                canvas.pixel(x, y),
+                                                Some(expected),
+                                                "dest=({dest_x},{dest_y}) source=({source_x},{source_y}) size=({width},{height}) clip={clip:?} pixel=({x},{y})",
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn copy_rect_full_width_uses_contiguous_rows_after_vertical_clipping() {
         let mut canvas = Canvas::new(4, 5, 4 * 5 * 4).unwrap();
         let source: alloc::vec::Vec<u32> = (0..24).collect();
