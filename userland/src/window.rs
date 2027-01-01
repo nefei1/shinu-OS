@@ -4490,6 +4490,7 @@ mod tests {
                 prepared,
                 ordered,
             );
+            manager.record_composition_stats(CompositionStats::default());
             return stats;
         }
 
