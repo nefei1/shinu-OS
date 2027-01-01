@@ -715,6 +715,9 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
             }
             tile_damages = plan.regions;
         }
+        #[cfg(feature = "qemu-self-test")]
+        tile.surface.canvas_mut().reset_render_stats_with_text_timing();
+        #[cfg(not(feature = "qemu-self-test"))]
         tile.surface.canvas_mut().reset_render_stats();
         let compositor_started = performance_counter_micros();
         let clipped_damages = manager.composite_prepared_damage_regions(
