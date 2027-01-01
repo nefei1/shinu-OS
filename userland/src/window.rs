@@ -4554,6 +4554,87 @@ mod tests {
         }
     }
 
+    fn report_retained_plan_batch_case(
+        name: &str,
+        manager: &WindowManager,
+        damage: WindowRect,
+    ) {
+        let mut direct_samples = alloc::vec::Vec::with_capacity(24);
+        let mut batched_samples = alloc::vec::Vec::with_capacity(24);
+        let mut final_stats = TestBatchStats::default();
+        for _ in 0..24 {
+            let mut direct = Canvas::new(320, 240, 320 * 240 * 4).unwrap();
+            let start = std::time::Instant::now();
+            manager.composite_region_damage(&mut direct, 0, 0, damage);
+            direct_samples.push(start.elapsed().as_nanos());
+
+            let mut batched = Canvas::new(320, 240, 320 * 240 * 4).unwrap();
+            let start = std::time::Instant::now();
+            final_stats =
+                composite_region_with_test_batch(manager, &mut batched, 0, 0, damage);
+            batched_samples.push(start.elapsed().as_nanos());
+            for y in 0..240 {
+                for x in 0..320 {
+                    assert_eq!(
+                        batched.pixel(x, y),
+                        direct.pixel(x, y),
+                        "benchmark output mismatch for {name} at ({x}, {y})"
+                    );
+                }
+            }
+            std::hint::black_box(&direct);
+            std::hint::black_box(&batched);
+        }
+        direct_samples.sort_unstable();
+        batched_samples.sort_unstable();
+        std::println!(
+            "{name}: direct_p50_us={} batch_p50_us={} raw_ops={} batch_ops={} fallback={} scratch_bytes={}",
+            direct_samples[direct_samples.len() / 2] / 1_000,
+            batched_samples[batched_samples.len() / 2] / 1_000,
+            final_stats.raw_operations,
+            final_stats.batched_operations,
+            final_stats.overflow_fallback,
+            final_stats.scratch_bytes,
+        );
+    }
+
+    #[test]
+    #[ignore = "host benchmark: cargo test -p shinu-window-tests report_retained_plan_batch_costs -- --ignored --nocapture"]
+    fn report_retained_plan_batch_costs() {
+        let mut single = WindowManager::new();
+        let single_id = single.create(rect(30, 30, 160, 110), b"Single retained window").unwrap();
+        single
+            .present(single_id, 1, &alloc::vec![0x0011_2233; 160 * 110])
+            .unwrap();
+        single.prepare_render_plan();
+
+        let mut overlapping = WindowManager::new();
+        for (index, (x, y)) in [(10, 10), (34, 30), (58, 50), (82, 70)].into_iter().enumerate() {
+            let id = overlapping
+                .create(rect(x, y, 120, 90), b"Overlapping retained window")
+                .unwrap();
+            overlapping
+                .present(id, 1, &alloc::vec![0x0020_0000 + index as u32; 120 * 90])
+                .unwrap();
+        }
+        overlapping.prepare_render_plan();
+
+        std::println!(
+            "workload direct_p50_us batch_p50_us raw_ops batch_ops fallback scratch_bytes"
+        );
+        report_retained_plan_batch_case("single-window", &single, rect(0, 0, 320, 240));
+        report_retained_plan_batch_case(
+            "overlapping-four-windows",
+            &overlapping,
+            rect(0, 0, 320, 240),
+        );
+        report_retained_plan_batch_case(
+            "fragmented-small-damage",
+            &overlapping,
+            rect(72, 48, 36, 32),
+        );
+    }
+
     #[test]
     fn compositor_work_counters_capture_occlusion_and_reset_on_snapshot() {
         let mut manager = WindowManager::new();
