@@ -4639,17 +4639,28 @@ mod tests {
             std::hint::black_box((&direct, &batched));
         }
 
-        for _ in 0..MEASURED_SAMPLES {
+        for sample in 0..MEASURED_SAMPLES {
             let mut direct = Canvas::new(320, 240, 320 * 240 * 4).unwrap();
-            let start = std::time::Instant::now();
-            manager.composite_region_damage(&mut direct, 0, 0, damage);
-            direct_samples.push(start.elapsed().as_nanos());
-
             let mut batched = Canvas::new(320, 240, 320 * 240 * 4).unwrap();
-            let start = std::time::Instant::now();
-            final_stats =
-                composite_region_with_test_batch(manager, &mut batched, 0, 0, damage);
-            batched_samples.push(start.elapsed().as_nanos());
+            if sample % 2 == 0 {
+                let start = std::time::Instant::now();
+                manager.composite_region_damage(&mut direct, 0, 0, damage);
+                direct_samples.push(start.elapsed().as_nanos());
+
+                let start = std::time::Instant::now();
+                final_stats =
+                    composite_region_with_test_batch(manager, &mut batched, 0, 0, damage);
+                batched_samples.push(start.elapsed().as_nanos());
+            } else {
+                let start = std::time::Instant::now();
+                final_stats =
+                    composite_region_with_test_batch(manager, &mut batched, 0, 0, damage);
+                batched_samples.push(start.elapsed().as_nanos());
+
+                let start = std::time::Instant::now();
+                manager.composite_region_damage(&mut direct, 0, 0, damage);
+                direct_samples.push(start.elapsed().as_nanos());
+            }
             assert_eq!(batched.pixels, direct.pixels, "benchmark output mismatch for {name}");
             std::hint::black_box((&direct, &batched));
         }
