@@ -901,6 +901,12 @@ struct SceneWindow {
 const MAX_BATCHED_RENDER_OPS: usize = 96;
 
 #[derive(Clone, Copy, Debug, Default)]
+struct RenderDirectStats {
+    candidates_examined: usize,
+    operations: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
 struct RenderBatchStats {
     candidates_examined: usize,
     batched_operations: usize,
@@ -974,19 +980,20 @@ fn raster_render_op(pixels: &mut [u32], op: RenderOp) {
     }
 }
 
-fn compose_direct_scene(windows: &[SceneWindow], damages: &[Rect], pixels: &mut [u32]) -> usize {
-    let mut examined = 0;
+fn compose_direct_scene(windows: &[SceneWindow], damages: &[Rect], pixels: &mut [u32]) -> RenderDirectStats {
+    let mut stats = RenderDirectStats::default();
     let mut ops = [RenderOp::default(); 3];
     for damage in damages {
         for window in windows.iter().copied() {
-            examined += 1;
+            stats.candidates_examined += 1;
             let count = window_render_ops(window, *damage, &mut ops);
+            stats.operations += count;
             for op in ops[..count].iter().copied() {
                 raster_render_op(pixels, op);
             }
         }
     }
-    examined
+    stats
 }
 
 fn compose_batched_scene(
@@ -1101,10 +1108,11 @@ fn render_operation_batch_overflow_replays_region_without_partial_output() {
 #[ignore = "explicit benchmark report"]
 fn report_bounded_render_operation_batching_costs() {
     println!(
-        "{:<22} {:>12} {:>12} {:>12} {:>12} {:>10} {:>10} {:>12}",
+        "{:<22} {:>12} {:>12} {:>10} {:>10} {:>12} {:>10} {:>10} {:>12}",
         "workload",
         "direct ns",
         "batch build+run ns",
+        "direct ops",
         "batch ops",
         "candidates",
         "fallbacks",
@@ -1116,11 +1124,12 @@ fn report_bounded_render_operation_batching_costs() {
         let mut batch_samples = Vec::with_capacity(REPEATS);
         let mut direct_checksum = 0u64;
         let mut batch_checksum = 0u64;
+        let mut final_direct_stats = RenderDirectStats::default();
         let mut final_stats = RenderBatchStats::default();
         for _ in 0..REPEATS {
             let mut direct_pixels = vec![0u32; WIDTH * HEIGHT];
             let start = Instant::now();
-            let examined = compose_direct_scene(&windows, &damages, &mut direct_pixels);
+            final_direct_stats = compose_direct_scene(&windows, &damages, &mut direct_pixels);
             direct_samples.push(start.elapsed().as_nanos());
             direct_checksum = direct_checksum.wrapping_add(
                 direct_pixels.iter().step_by(97).map(|pixel| u64::from(*pixel)).sum::<u64>()
@@ -1133,7 +1142,7 @@ fn report_bounded_render_operation_batching_costs() {
             batch_checksum = batch_checksum.wrapping_add(
                 batch_pixels.iter().step_by(97).map(|pixel| u64::from(*pixel)).sum::<u64>()
             );
-            black_box(examined);
+            black_box(final_direct_stats);
             black_box(&batch_pixels);
         }
         assert_eq!(direct_checksum, batch_checksum);
@@ -1142,6 +1151,7 @@ fn report_bounded_render_operation_batching_costs() {
             name,
             percentile_ns(&mut direct_samples, 50),
             percentile_ns(&mut batch_samples, 50),
+            final_direct_stats.operations,
             final_stats.batched_operations + final_stats.fallback_operations,
             final_stats.candidates_examined,
             final_stats.fallback_regions,
