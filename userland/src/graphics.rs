@@ -656,6 +656,10 @@ impl Canvas {
     pub fn draw_text(&mut self, mut x: i32, mut y: i32, text: &str, color: u32) {
         let origin_x = x;
         let color = color & 0x00FF_FFFF;
+        // The clip remains constant for the complete text operation. Resolve
+        // it once rather than rebuilding the same tuple for every glyph.
+        let (clip_left, clip_top, clip_right, clip_bottom) =
+            self.clip.unwrap_or((0, 0, self.width, self.height));
         // Accumulate the actual rasterized bounds for one text line and
         // normalize damage once per line, not once per glyph. Glyphs advance
         // six pixels in a five-pixel cell. Spaces terminate a batch so the
@@ -683,8 +687,6 @@ impl Canvas {
                 continue;
             }
 
-            let (clip_left, clip_top, clip_right, clip_bottom) =
-                self.clip.unwrap_or((0, 0, self.width, self.height));
             let glyph_x = i64::from(x);
             let glyph_y = i64::from(y);
             // Entirely clipped glyphs only advance the pen. Avoid glyph
