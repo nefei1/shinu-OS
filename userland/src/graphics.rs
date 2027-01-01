@@ -838,6 +838,12 @@ impl Canvas {
         if line_damage_left < line_damage_right && line_damage_top < line_damage_bottom {
             self.mark(line_damage_left, line_damage_top, line_damage_right, line_damage_bottom);
         }
+        if let Some(started) = text_started {
+            self.render_stats.text_render_us = self
+                .render_stats
+                .text_render_us
+                .saturating_add(crate::performance_counter_micros().saturating_sub(started));
+        }
     }
 }
 
