@@ -1092,6 +1092,19 @@ fn glyph(character: char) -> [u8; 7] {
     }
 }
 
+
+/// Rasterizes the desktop's opaque pointer cursor using a small set of clipped
+/// row-span fills. Adjacent cursor rows share identical spans, avoiding the
+/// per-scanline fill dispatch used by the original cursor loop.
+pub fn draw_pointer_cursor(canvas: &mut Canvas, x: i32, y: i32) {
+    canvas.fill_rect(x, y, 2, 3, 0x00FF_FFFF);
+    canvas.fill_rect(x.saturating_add(1), y.saturating_add(3), 2, 3, 0x00FF_FFFF);
+    canvas.fill_rect(x.saturating_add(2), y.saturating_add(6), 2, 3, 0x00FF_FFFF);
+    canvas.fill_rect(x.saturating_add(3), y.saturating_add(9), 2, 3, 0x00FF_FFFF);
+    canvas.fill_rect(x.saturating_add(4), y.saturating_add(8), 5, 2, 0x00FF_FFFF);
+    canvas.fill_rect(x.saturating_add(6), y.saturating_add(10), 4, 2, 0x00FF_FFFF);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1837,6 +1850,59 @@ mod tests {
                         }));
                 }
             }
+        }
+    }
+
+
+    #[test]
+    fn batched_pointer_cursor_matches_scanline_reference_and_tracks_damage() {
+        for (x, y, clip) in [
+            (4, 5, None),
+            (-3, 2, None),
+            (20, 19, None),
+            (3, 4, Some((5, 6, 9, 10))),
+            (-2, -1, Some((0, 0, 7, 8))),
+            (28, 27, Some((25, 24, 32, 32))),
+        ] {
+            let mut actual = Canvas::new(32, 32, 32 * 32 * 4).unwrap();
+            let mut reference = Canvas::new(32, 32, 32 * 32 * 4).unwrap();
+            if let Some((left, top, right, bottom)) = clip {
+                actual.set_clip_rect(left, top, right - left, bottom - top);
+                reference.set_clip_rect(left, top, right - left, bottom - top);
+            }
+
+            actual.reset_render_stats();
+            draw_pointer_cursor(&mut actual, x, y);
+
+            for row in 0..13 {
+                reference.fill_rect(
+                    x.saturating_add(row / 3),
+                    y.saturating_add(row),
+                    2,
+                    1,
+                    0x00FF_FFFF,
+                );
+            }
+            reference.fill_rect(x.saturating_add(4), y.saturating_add(8), 5, 2, 0x00FF_FFFF);
+            reference.fill_rect(x.saturating_add(6), y.saturating_add(10), 4, 2, 0x00FF_FFFF);
+
+            assert_eq!(actual.pixels, reference.pixels, "cursor pixels at ({x}, {y})");
+            for (index, pixel) in actual.pixels.iter().enumerate() {
+                if *pixel != 0 {
+                    let px = index % actual.width;
+                    let py = index / actual.width;
+                    assert!(
+                        actual.damage_regions[..actual.damage_count]
+                            .iter()
+                            .any(|&(left, top, right, bottom)| {
+                                left <= px && px < right && top <= py && py < bottom
+                            }),
+                        "cursor damage omitted changed pixel ({px}, {py})"
+                    );
+                }
+            }
+            let stats = actual.take_render_stats();
+            assert_eq!(stats.fill_ops, 6, "cursor should use six span fills");
         }
     }
 
