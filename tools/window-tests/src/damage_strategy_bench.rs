@@ -905,7 +905,6 @@ struct RenderOp {
 struct SceneWindow {
     outer: Rect,
     client: Rect,
-    color: u32,
 }
 
 const MAX_BATCHED_RENDER_OPS: usize = 96;
@@ -977,7 +976,6 @@ fn scene_window(index: usize) -> SceneWindow {
     SceneWindow {
         outer: rect(x, y, width, height),
         client: rect(x + 2, y + 22, width - 4, height - 24),
-        color: 0x0010_0000 | ((index as u32 * 0x0001_0101) & 0x00FF_FFFF),
     }
 }
 
@@ -1392,7 +1390,7 @@ fn report_bounded_render_operation_batching_costs() {
         .map(|index| (index as u32 * 29) & 0x00FF_FFFF)
         .collect();
     println!(
-        "{:<22} {:>12} {:>12} {:>12} {:>12} {:>10} {:>10} {:>12} {:>10} {:>10} {:>12} {:>12} {:>12}",
+        "{:<22} {:>12} {:>12} {:>12} {:>12} {:>10} {:>10} {:>12} {:>12} {:>10} {:>10} {:>12} {:>12}",
         "workload",
         "direct ns",
         "batch setup ns",
@@ -1400,7 +1398,8 @@ fn report_bounded_render_operation_batching_costs() {
         "batch total ns",
         "direct ops",
         "batch ops",
-        "candidates",
+        "direct cand.",
+        "batch cand.",
         "fallbacks",
         "scratch KiB",
         "pixels",
@@ -1450,7 +1449,7 @@ fn report_bounded_render_operation_batching_costs() {
         }
         assert_eq!(direct_checksum, batch_checksum);
         println!(
-            "{:<22} {:>12} {:>12} {:>12} {:>12} {:>10} {:>10} {:>12} {:>10} {:>10.2} {:>12} {:>12} {:>12}",
+            "{:<22} {:>12} {:>12} {:>12} {:>12} {:>10} {:>10} {:>12} {:>12} {:>10} {:>10.2} {:>12} {:>12} {:>12}",
             name,
             percentile_ns(&mut direct_samples, 50),
             percentile_ns(&mut setup_samples, 50),
@@ -1458,6 +1457,7 @@ fn report_bounded_render_operation_batching_costs() {
             percentile_ns(&mut batch_samples, 50),
             final_direct_stats.operations,
             final_stats.batched_operations + final_stats.fallback_operations,
+            final_direct_stats.candidates_examined,
             final_stats.candidates_examined,
             final_stats.fallback_regions,
             final_stats.peak_bytes as f64 / 1024.0,
