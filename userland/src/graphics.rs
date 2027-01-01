@@ -2157,6 +2157,27 @@ mod tests {
     }
 
     #[test]
+    fn render_stats_separate_diagonal_lines_from_axis_aligned_fill_spans() {
+        let mut canvas = Canvas::new(8, 8, 8 * 8 * 4).unwrap();
+        canvas.reset_render_stats();
+        canvas.set_clip_rect(2, 2, 2, 2);
+        canvas.line(0, 0, 4, 4, 0x00FF_FFFF);
+        canvas.reset_clip();
+        canvas.line(1, 6, 4, 6, 0x0000_FF00);
+
+        let stats = canvas.take_render_stats();
+        assert_eq!(stats.line_ops, 1);
+        assert_eq!(stats.line_pixels, 2);
+        // Horizontal lines use the shared bulk-fill path.
+        assert_eq!(stats.fill_ops, 1);
+        assert_eq!(stats.fill_pixels, 4);
+        assert_eq!(canvas.pixels[2 * 8 + 2], 0x00FF_FFFF);
+        assert_eq!(canvas.pixels[3 * 8 + 3], 0x00FF_FFFF);
+        assert_eq!(canvas.pixels[6 * 8 + 1], 0x0000_FF00);
+        assert_eq!(canvas.pixels[6 * 8 + 4], 0x0000_FF00);
+    }
+
+    #[test]
     fn render_stats_count_only_clipped_bulk_copy_and_fill_work() {
         let mut canvas = Canvas::new(8, 6, 8 * 6 * 4).unwrap();
         let source = [0x0011_2233; 4 * 3];
