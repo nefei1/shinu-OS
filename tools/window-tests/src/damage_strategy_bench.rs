@@ -909,6 +909,7 @@ struct SceneWindow {
 }
 
 const MAX_BATCHED_RENDER_OPS: usize = 96;
+const MAX_RENDER_DAMAGE_REGIONS: usize = 16;
 const RENDER_SOURCE_STRIDE: usize = 128;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -924,6 +925,29 @@ struct RenderBatchStats {
     fallback_operations: usize,
     fallback_regions: usize,
     peak_bytes: usize,
+}
+
+#[derive(Clone, Copy)]
+struct RenderBatch {
+    damage: Rect,
+    ops: [RenderOp; MAX_BATCHED_RENDER_OPS],
+    count: usize,
+    fallback: bool,
+}
+
+impl RenderBatch {
+    const EMPTY: Self = Self {
+        damage: Rect::EMPTY,
+        ops: [RenderOp {
+            rect: Rect::EMPTY,
+            kind: RenderOpKind::FillRows,
+            color: 0,
+            source_offset: 0,
+            source_stride: 0,
+        }; MAX_BATCHED_RENDER_OPS],
+        count: 0,
+        fallback: false,
+    };
 }
 
 fn intersection_rect(left: Rect, right: Rect) -> Option<Rect> {
@@ -1080,56 +1104,82 @@ fn compose_direct_scene(
     stats
 }
 
+fn build_render_batches(
+    windows: &[SceneWindow],
+    damages: &[Rect],
+) -> ([RenderBatch; MAX_RENDER_DAMAGE_REGIONS], RenderBatchStats) {
+    let mut batches = [RenderBatch::EMPTY; MAX_RENDER_DAMAGE_REGIONS];
+    let mut stats = RenderBatchStats {
+        peak_bytes: MAX_RENDER_DAMAGE_REGIONS * size_of::<RenderBatch>()
+            + 3 * size_of::<RenderOp>(),
+        ..RenderBatchStats::default()
+    };
+    let mut window_ops = [RenderOp::default(); 3];
+    for (region_index, damage) in damages.iter().copied().enumerate() {
+        assert!(region_index < MAX_RENDER_DAMAGE_REGIONS);
+        let batch = &mut batches[region_index];
+        batch.damage = damage;
+        for window in windows.iter().copied() {
+            stats.candidates_examined += 1;
+            let window_count = window_render_ops(window, damage, &mut window_ops);
+            for op in window_ops[..window_count].iter().copied() {
+                if !push_batched_render_op(&mut batch.ops, &mut batch.count, op) {
+                    // Discard the partial list. The execution phase will
+                    // replay the entire damage region through direct drawing.
+                    batch.fallback = true;
+                    batch.count = 0;
+                    stats.fallback_regions += 1;
+                    break;
+                }
+            }
+            if batch.fallback {
+                break;
+            }
+        }
+        if !batch.fallback {
+            stats.batched_operations += batch.count;
+        }
+    }
+    (batches, stats)
+}
+
+fn execute_render_batches(
+    windows: &[SceneWindow],
+    damages: &[Rect],
+    batches: &[RenderBatch; MAX_RENDER_DAMAGE_REGIONS],
+    source: &[u32],
+    pixels: &mut [u32],
+) -> usize {
+    let mut fallback_operations = 0;
+    let mut direct_ops = [RenderOp::default(); 3];
+    for (region_index, damage) in damages.iter().copied().enumerate() {
+        let batch = &batches[region_index];
+        if batch.fallback {
+            for window in windows.iter().copied() {
+                let count = window_render_ops(window, damage, &mut direct_ops);
+                fallback_operations += count;
+                for op in direct_ops[..count].iter().copied() {
+                    raster_render_op(pixels, source, op);
+                }
+            }
+        } else {
+            for op in batch.ops[..batch.count].iter().copied() {
+                raster_render_op(pixels, source, op);
+            }
+        }
+    }
+    fallback_operations
+}
+
 fn compose_batched_scene(
     windows: &[SceneWindow],
     damages: &[Rect],
     source: &[u32],
     pixels: &mut [u32],
 ) -> RenderBatchStats {
-    let mut stats = RenderBatchStats {
-        peak_bytes: (MAX_BATCHED_RENDER_OPS + 6) * size_of::<RenderOp>(),
-        ..RenderBatchStats::default()
-    };
-    let mut batch = [RenderOp::default(); MAX_BATCHED_RENDER_OPS];
-    let mut window_ops = [RenderOp::default(); 3];
-    for damage in damages {
-        let mut count = 0;
-        let mut scanned = 0;
-        let mut overflow = false;
-        for window in windows.iter().copied() {
-            scanned += 1;
-            stats.candidates_examined += 1;
-            let window_count = window_render_ops(window, *damage, &mut window_ops);
-            for op in window_ops[..window_count].iter().copied() {
-                if !push_batched_render_op(&mut batch, &mut count, op) {
-                    overflow = true;
-                    break;
-                }
-            }
-            if overflow {
-                break;
-            }
-        }
-        if overflow {
-            // Never execute a partial batch: replay this region through the
-            // direct retained-plan path to preserve exact output.
-            stats.fallback_regions += 1;
-            stats.candidates_examined += windows.len().saturating_sub(scanned);
-            let mut direct_ops = [RenderOp::default(); 3];
-            for window in windows.iter().copied() {
-                let direct_count = window_render_ops(window, *damage, &mut direct_ops);
-                stats.fallback_operations += direct_count;
-                for op in direct_ops[..direct_count].iter().copied() {
-                    raster_render_op(pixels, source, op);
-                }
-            }
-            continue;
-        }
-        stats.batched_operations += count;
-        for op in batch[..count].iter().copied() {
-            raster_render_op(pixels, source, op);
-        }
-    }
+    let (batches, mut stats) = build_render_batches(windows, damages);
+    stats.fallback_operations =
+        execute_render_batches(windows, damages, &batches, source, pixels);
     stats
 }
 
