@@ -2462,6 +2462,20 @@ mod tests {
         );
         assert_eq!(manager.slots[id.slot()].pixels[10 * 100 + 10], 0x0022_2222);
         assert_eq!(manager.slots[id.slot()].pixels[9 * 100 + 10], 0x0011_1111);
+        for y in 0..80usize {
+            for x in 0..100usize {
+                let expected = if (10..30).contains(&x) && (10..30).contains(&y) {
+                    0x0022_2222
+                } else {
+                    0x0011_1111
+                };
+                assert_eq!(
+                    manager.slots[id.slot()].pixels[y * 100 + x],
+                    expected,
+                    "partial present pixel=({x},{y})",
+                );
+            }
+        }
         assert_eq!(
             manager.present_damage(id, 3, &next, (90, 70, 20, 20)),
             Err(-22)
