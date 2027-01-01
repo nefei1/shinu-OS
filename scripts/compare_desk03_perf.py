@@ -232,7 +232,9 @@ def main() -> int:
             f"{aggregate.get('average_cursor_us_per_frame', 0.0):.2f} | "
             f"{aggregate.get('average_compositor_text_glyphs_per_frame', 0.0):.2f} | "
             f"{aggregate.get('average_compositor_text_pixels_per_frame', 0.0):.0f} | "
-            f"{aggregate.get('average_compositor_text_render_us_per_frame', 0.0):.2f} |"
+            f"{aggregate.get('average_compositor_text_render_calls_per_frame', 0.0):.2f} | "
+            f"{aggregate.get('average_compositor_text_render_us_per_frame', 0.0):.2f} | "
+            f"{aggregate.get('average_compositor_text_render_us_per_call', 0.0):.2f} |"
         )
 
     terminal_rows = []
@@ -245,10 +247,12 @@ def main() -> int:
                 f"{aggregate.get('average_terminal_render_us', 0.0):.2f} | "
                 f"{aggregate.get('average_terminal_text_glyphs_per_render', 0.0):.2f} | "
                 f"{aggregate.get('average_terminal_text_pixels_per_render', 0.0):.0f} | "
-                f"{aggregate.get('average_terminal_text_render_us_per_render', 0.0):.2f} |"
+                f"{aggregate.get('average_terminal_text_render_calls_per_render', 0.0):.2f} | "
+                f"{aggregate.get('average_terminal_text_render_us_per_render', 0.0):.2f} | "
+                f"{aggregate.get('average_terminal_text_render_us_per_call', 0.0):.2f} |"
             )
         else:
-            terminal_rows.append(f"| {name} | 0 | — | — | — | — | — |")
+            terminal_rows.append(f"| {name} | 0 | — | — | — | — | — | — | — |")
 
     ipc_batch_rows = []
     for name in names:
@@ -335,8 +339,8 @@ def main() -> int:
         "",
         "Damage bookkeeping, retained-plan preparation, and the remaining composition phase are reported as non-overlapping portions of render time. Compositor and cursor timings are nested detail within the composition phase; kernel presentation is excluded.",
         "",
-        "| Workload | Damage µs/render call | Plan µs/render call | Compose µs/render call | Compositor µs/frame | Cursor µs/frame | Text glyphs/frame | Text pixels/frame | Text raster µs/frame |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Workload | Damage µs/render call | Plan µs/render call | Compose µs/render call | Compositor µs/frame | Cursor µs/frame | Text glyphs/frame | Text pixels/frame | Text calls/frame | Text raster µs/frame | Text µs/call |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         *composition_rows,
     ])
 
@@ -346,8 +350,8 @@ def main() -> int:
         "",
         "Terminal counters are emitted by the separate terminal process. Their reporting intervals are event-driven and can straddle workload boundaries; treat these as attribution signals, not exact per-workload timing comparisons. Render time covers the terminal's complete Canvas render call, while glyph/pixel/time values count terminal-owned text rasterization.",
         "",
-        "| Workload | Samples | Terminal render calls | Terminal render µs/call | Text glyphs/render | Text pixels/render | Text raster µs/render |",
-        "|---|---:|---:|---:|---:|---:|---:|",
+        "| Workload | Samples | Terminal render calls | Terminal render µs/call | Text glyphs/render | Text pixels/render | Text calls/render | Text raster µs/render | Text µs/call |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
         *terminal_rows,
     ])
 
