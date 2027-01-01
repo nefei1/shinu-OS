@@ -747,13 +747,13 @@ impl Canvas {
             // Resolve the glyph's horizontal visibility once. Every set-bit
             // run is contained by this interval, so the inner raster loop
             // does not repeat canvas and clip-bound conversions.
-            let glyph_left = i64::from(x).max(clip_left as i64);
-            let glyph_right = (i64::from(x) + 5).min(clip_right as i64);
+            let glyph_left = glyph_x.max(clip_left as i64);
+            let glyph_right = (glyph_x + 5).min(clip_right as i64);
             let mut glyph_pixels = 0u64;
 
             if glyph_left < glyph_right {
                 for (row, bits) in rows.iter().copied().enumerate() {
-                    let pixel_y = i64::from(y) + row as i64;
+                    let pixel_y = glyph_y + row as i64;
                     if pixel_y < clip_top as i64 || pixel_y >= clip_bottom as i64 {
                         continue;
                     }
@@ -772,8 +772,8 @@ impl Canvas {
                             column += 1;
                         }
 
-                        let left = (i64::from(x) + run_start as i64).max(glyph_left) as usize;
-                        let right = (i64::from(x) + column as i64).min(glyph_right) as usize;
+                        let left = (glyph_x + run_start as i64).max(glyph_left) as usize;
+                        let right = (glyph_x + column as i64).min(glyph_right) as usize;
                         if left >= right {
                             continue;
                         }
