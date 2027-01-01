@@ -7,6 +7,10 @@ pub struct CanvasRenderStats {
     pub copy_pixels: u64,
     pub fill_ops: u64,
     pub fill_pixels: u64,
+    /// Diagonal line calls rasterized by the scalar pixel path.
+    pub line_ops: u64,
+    /// Visible pixels written by diagonal line calls.
+    pub line_pixels: u64,
     pub text_glyphs: u64,
     pub text_pixels: u64,
 }
@@ -616,6 +620,7 @@ impl Canvas {
         let color = color & 0x00FF_FFFF;
         let mut damage_y = None;
         let mut damage_left = 0usize;
+        let mut line_pixels = 0u64;
         let mut damage_right = 0usize;
 
         loop {
@@ -627,6 +632,9 @@ impl Canvas {
                 && pixel_y < clip_bottom
             {
                 self.pixels[pixel_y * self.width + pixel_x] = color;
+                if self.render_stats_enabled {
+                    line_pixels = line_pixels.saturating_add(1);
+                }
                 if damage_y == Some(pixel_y)
                     && (pixel_x + 1 == damage_left
                         || pixel_x == damage_right
@@ -663,6 +671,10 @@ impl Canvas {
 
         if let Some(last_y) = damage_y {
             self.mark(damage_left, last_y, damage_right, last_y + 1);
+        }
+        if line_pixels != 0 {
+            self.render_stats.line_ops = self.render_stats.line_ops.saturating_add(1);
+            self.render_stats.line_pixels = self.render_stats.line_pixels.saturating_add(line_pixels);
         }
     }
 
