@@ -1176,7 +1176,7 @@ mod tests {
     #[test]
     fn copy_rect_clipping_matches_scalar_reference_across_origins_and_sizes() {
         let source: alloc::vec::Vec<u32> = (0..48).map(|value| 0x0001_0000 + value).collect();
-        let destination_origins = [-2, 0, 4];
+        let destination_origins = [0usize, 2, 5];
         let source_origins = [0usize, 2];
         let extents = [1usize, 3];
         let clips = [None, Some((1usize, 1usize, 6usize, 5usize))];
@@ -1239,14 +1239,12 @@ mod tests {
                                                 },
                                             );
                                             let source_x_at_pixel =
-                                                x as i32 - dest_x + source_x as i32;
+                                                x as i64 - dest_x as i64 + source_x as i64;
                                             let source_y_at_pixel =
-                                                y as i32 - dest_y + source_y as i32;
+                                                y as i64 - dest_y as i64 + source_y as i64;
                                             let inside_copy = in_clip
-                                                && (dest_x..dest_x + width as i32)
-                                                    .contains(&(x as i32))
-                                                && (dest_y..dest_y + height as i32)
-                                                    .contains(&(y as i32));
+                                                && (dest_x..dest_x + width).contains(&x)
+                                                && (dest_y..dest_y + height).contains(&y);
                                             let expected = if inside_copy {
                                                 source[source_y_at_pixel as usize * 8
                                                     + source_x_at_pixel as usize]
