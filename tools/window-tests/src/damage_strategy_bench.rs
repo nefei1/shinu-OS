@@ -922,7 +922,7 @@ struct RenderDirectStats {
 
 #[derive(Clone, Copy, Debug, Default)]
 struct RenderExecutionStats {
-    operations: usize,
+    fallback_operations: usize,
     pixels_touched: u64,
     bytes_touched: u64,
 }
@@ -1222,7 +1222,7 @@ fn execute_render_batches(
         if batch.fallback {
             for window in windows.iter().copied() {
                 let count = window_render_ops(window, damage, &mut direct_ops);
-                execution.operations += count;
+                execution.fallback_operations += count;
                 for op in direct_ops[..count].iter().copied() {
                     let (pixels_touched, bytes_touched) = render_op_work(op);
                     execution.pixels_touched = execution.pixels_touched.saturating_add(pixels_touched);
@@ -1231,7 +1231,7 @@ fn execute_render_batches(
                 }
             }
             let cursor_count = cursor_render_ops(cursor, damage, &mut direct_ops);
-            execution.operations += cursor_count;
+            execution.fallback_operations += cursor_count;
             for op in direct_ops[..cursor_count].iter().copied() {
                 let (pixels_touched, bytes_touched) = render_op_work(op);
                 execution.pixels_touched = execution.pixels_touched.saturating_add(pixels_touched);
@@ -1260,7 +1260,7 @@ fn compose_batched_scene(
 ) -> RenderBatchStats {
     let (batches, mut stats) = build_render_batches(windows, damages, cursor);
     let execution = execute_render_batches(windows, damages, cursor, &batches, source, pixels);
-    stats.fallback_operations = execution.operations;
+    stats.fallback_operations = execution.fallback_operations;
     stats.pixels_touched = execution.pixels_touched;
     stats.bytes_touched = execution.bytes_touched;
     stats.candidates_examined += stats.fallback_regions * windows.len();
@@ -1427,7 +1427,7 @@ fn report_bounded_render_operation_batching_costs() {
             let start = Instant::now();
             let execution =
                 execute_render_batches(&windows, &damages, cursor, &batches, &source, &mut batch_pixels);
-            stats.fallback_operations = execution.operations;
+            stats.fallback_operations = execution.fallback_operations;
             stats.pixels_touched = execution.pixels_touched;
             stats.bytes_touched = execution.bytes_touched;
             stats.candidates_examined += stats.fallback_regions * windows.len();
