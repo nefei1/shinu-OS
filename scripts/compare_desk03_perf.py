@@ -320,10 +320,10 @@ def main() -> int:
         "",
         "## Current-only bulk raster work",
         "",
-        "Counts are collected only while each output tile is being composed and its cursor damage is drawn. They cover Canvas bulk row-copy and fill/clear operations; per-pixel primitives are excluded. Pixel counts are actual clipped destination pixels, not damage-area estimates.",
+        "Counts are collected only while each output tile is being composed and its cursor damage is drawn. They cover Canvas row-copy, fill/clear, and diagonal line operations. Pixel counts are actual clipped destination pixels, not damage-area estimates.",
         "",
-        "| Workload | Copy ops/frame | Copied pixels/frame | Fill ops/frame | Filled pixels/frame |",
-        "|---|---:|---:|---:|---:|",
+        "| Workload | Copy ops/frame | Copied pixels/frame | Fill ops/frame | Filled pixels/frame | Diagonal lines/frame | Line pixels/frame |",
+        "|---|---:|---:|---:|---:|---:|---:|",
         *raster_rows,
     ])
 
