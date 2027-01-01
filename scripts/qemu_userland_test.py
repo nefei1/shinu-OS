@@ -1245,6 +1245,14 @@ def run_desktop_perf_suite(
             round(aggregate["bulk_fill_pixels"] / aggregate["frames"], 2)
             if aggregate["frames"] else 0.0
         )
+        aggregate["average_line_ops_per_frame"] = (
+            round(aggregate["line_ops"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_line_pixels_per_frame"] = (
+            round(aggregate["line_pixels"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
         aggregate["average_input_regions_per_render"] = (
             round(aggregate["damage_input_regions"] / aggregate["render_calls"], 2)
             if aggregate["render_calls"] else 0.0
