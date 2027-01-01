@@ -31,6 +31,9 @@ def make_report(
     close_frames: int,
     close_input: int,
     close_damage_pixels: int,
+    close_render_calls: int | None = None,
+    close_render_us: int | None = None,
+    close_compose_us: int | None = None,
 ) -> dict[str, object]:
     workloads = []
     for name in WORKLOADS:
@@ -38,10 +41,21 @@ def make_report(
         frames = close_frames if is_close else 10
         input_events = close_input if is_close else 60
         damage_pixels = close_damage_pixels if is_close else 100_000
+        render_calls = (
+            close_render_calls if close_render_calls is not None else frames
+        ) if is_close else frames
+        render_us = (
+            close_render_us if close_render_us is not None else render_calls * 800
+        ) if is_close else render_calls * 800
+        compose_us = (
+            close_compose_us if close_compose_us is not None else render_calls * 500
+        ) if is_close else render_calls * 500
         aggregate = {
             "compositor_work_counters_available": 1,
             "frames": frames,
-            "render_calls": frames,
+            "render_calls": render_calls,
+            "render_us": render_us,
+            "compose_us": compose_us,
             "no_damage": 0,
             "present_calls": frames,
             "present_errors": 0,
@@ -78,8 +92,8 @@ def make_report(
             "input_to_present_p95_bucket_us": 8_000,
             "input_to_present_p95_over_1s": 0,
             "average_damage_us_per_render": 10.0,
-            "average_compose_us_per_render": 500.0,
-            "average_render_us": 800.0,
+            "average_compose_us_per_render": compose_us / max(render_calls, 1),
+            "average_render_us": render_us / max(render_calls, 1),
             "average_compositor_us_per_frame": 120.0,
             "average_cursor_us_per_frame": 8.0,
             "average_compositor_text_glyphs_per_frame": 2.0,
@@ -434,13 +448,19 @@ class Desk03ComparisonTests(unittest.TestCase):
             close_frames=3,
             close_input=4,
             close_damage_pixels=608_200,
+            close_render_calls=4,
+            close_render_us=60_000,
+            close_compose_us=50_000,
         )
         current = make_report(
             "current",
             clock_resolution_us=1,
             close_frames=2,
             close_input=4,
-            close_damage_pixels=541_604,
+            close_damage_pixels=155_236,
+            close_render_calls=2,
+            close_render_us=13_188,
+            close_compose_us=9_423,
         )
 
         with tempfile.TemporaryDirectory() as directory:
@@ -487,7 +507,11 @@ class Desk03ComparisonTests(unittest.TestCase):
                 report,
             )
             self.assertIn(
-                "| 06-close-and-underlay-restoration | 3 / 2 | 4 / 4 | 0 | 608200 / 541604 |",
+                "| 06-close-and-underlay-restoration | — / — | n/a |",
+                report,
+            )
+            self.assertIn(
+                "| 06-close-and-underlay-restoration | 3 / 2 | 4 / 4 | 4 / 2 | 60.00 / 13.19 | 50.00 / 9.42 | 0 | 608200 / 155236 |",
                 report,
             )
 

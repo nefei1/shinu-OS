@@ -134,7 +134,7 @@ def main() -> int:
         f"- Framebuffer restoration checks: baseline {'PASS' if baseline_visual_ok else 'FAIL'}; current {'PASS' if current_visual_ok else 'FAIL'}.",
         "- Baseline timing is millisecond-quantized; compare common counters/rates, not sub-ms operation times. Current-only latency percentiles, kernel-path timings, and present-byte counts are reported separately.",
         "",
-        "| Workload | FPS baseline | FPS current | FPS Δ | Render µs/call baseline/current | Present µs/call baseline/current | Presents/frame baseline/current | Damage px/frame baseline/current | Present bytes/call current | Effective present MB/s current | Kernel validation/copy/compose/scanout µs/interval current | Desktop active time baseline/current |",
+        "| Workload | Active FPS baseline/current (continuous only) | FPS Δ | Render µs/call baseline/current | Present µs/call baseline/current | Presents/frame baseline/current | Damage px/frame baseline/current | Present bytes/call current | Effective present MB/s current | Kernel validation/copy/compose/scanout µs/interval current | Desktop active time baseline/current |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
 
@@ -144,9 +144,15 @@ def main() -> int:
         if name in {"03-continuous-overlap-movement", "04-long-distance-movement"}:
             b_fps = b.get("active_fps", b["effective_fps"])
             c_fps = c.get("active_fps", c["effective_fps"])
+            b_fps_text = f"{b_fps:.2f}"
+            c_fps_text = f"{c_fps:.2f}"
+            fps_delta_text = delta_percent(c_fps, b_fps)
         else:
-            b_fps = b["effective_fps"]
-            c_fps = c["effective_fps"]
+            # Finite input/client event sequences are not sustained frame
+            # stimuli; frames per interval is not a throughput measurement.
+            b_fps_text = "—"
+            c_fps_text = "—"
+            fps_delta_text = "n/a"
         b_ppf = ratio(b["present_calls"], b["frames"])
         c_ppf = ratio(c["present_calls"], c["frames"])
         b_damage = ratio(b["damage_pixels"], b["frames"])
@@ -164,7 +170,7 @@ def main() -> int:
             )
         )
         lines.append(
-            f"| {name} | {b_fps:.2f} | {c_fps:.2f} | {delta_percent(c_fps, b_fps)} | "
+            f"| {name} | {b_fps_text} / {c_fps_text} | {fps_delta_text} | "
             f"{b['average_render_us']:.1f} / {c['average_render_us']:.1f} | "
             f"{b['average_present_us']:.1f} / {c['average_present_us']:.1f} | "
             f"{fmt(b_ppf)} / {fmt(c_ppf)} | {fmt(b_damage, 0)} / {fmt(c_damage, 0)} | "
@@ -178,20 +184,32 @@ def main() -> int:
     for name in names:
         b = base_workloads[name]["aggregate"]
         c = current_workloads[name]["aggregate"]
+        b_render_calls = int(b.get("render_calls", b.get("frames", 0)))
+        c_render_calls = int(c.get("render_calls", c.get("frames", 0)))
+        b_render_us = float(b.get("render_us", b.get("average_render_us", 0.0) * b_render_calls))
+        c_render_us = float(c.get("render_us", c.get("average_render_us", 0.0) * c_render_calls))
+        b_compose_us = float(
+            b.get("compose_us", b.get("average_compose_us_per_render", 0.0) * b_render_calls)
+        )
+        c_compose_us = float(
+            c.get("compose_us", c.get("average_compose_us_per_render", 0.0) * c_render_calls)
+        )
         volume_rows.append(
             f"| {name} | {b.get('frames', 0)} / {c.get('frames', 0)} | "
             f"{b.get('input', 0)} / {c.get('input', 0)} | "
+            f"{b_render_calls} / {c_render_calls} | "
+            f"{b_render_us / 1_000.0:.2f} / {c_render_us / 1_000.0:.2f} | "
+            f"{b_compose_us / 1_000.0:.2f} / {c_compose_us / 1_000.0:.2f} | "
             f"{c.get('pointer_motion_coalesced', 0)} | "
             f"{b.get('damage_pixels', 0)} / {c.get('damage_pixels', 0)} |"
-        )
 
     lines.extend([
         "",
         "## Workload volume and total work",
         "",
-        "Frame counts and total damage are shown alongside per-frame rates so event-driven, low-frame workloads are not misread as throughput regressions.",
+        "FPS is meaningful only for the two sustained movement workloads. Event-driven workloads are compared by frame and render-call counts, total render/compose time, damage volume, and input-to-present latency.",
         "",
-        "| Workload | Frames baseline/current | Input events baseline/current | Coalesced pointer motions current | Total damage pixels baseline/current |",
+        "| Workload | Frames baseline/current | Input events baseline/current | Render calls baseline/current | Total render ms baseline/current | Total compose ms baseline/current | Coalesced pointer motions current | Total damage pixels baseline/current |",
         "|---|---:|---:|---:|---:|",
         *volume_rows,
     ])
@@ -395,6 +413,8 @@ def main() -> int:
         "## Interpretation notes",
         "",
         "- `FPS` is frames divided by the guest monotonic wall interval (`interval_ms`), except movement workloads 03 and 04, which use the host-measured active drag duration so report-wake idle time does not dilute movement throughput; neither value is a VSync rate.",
+        "- Active FPS is displayed only for sustained movement workloads 03 and 04; finite event-driven workloads are not throughput tests.",
+        "- Guest phase timings are elapsed per-CPU TSC intervals, not task CPU-cycle accounting; preemption and interrupt/scheduler delays can inflate a short stage. Treat planner_us as attribution telemetry, not isolated algorithm CPU cost.",
         "- The 30/60 FPS status also requires the desktop to receive at least 30/60 input events per second during the measured primary drag; otherwise the result is stimulus-limited.",
         "- Desktop active time is measured against the full guest wall interval; unaccounted time includes scheduler time outside the desktop event loop.",
         "- `Present µs/call` measures the synchronous userland-to-kernel display syscall/output path; physical scanout completion is not observable.",
