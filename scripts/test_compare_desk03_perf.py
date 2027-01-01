@@ -54,6 +54,7 @@ def make_report(
             "damage_plan_us": 30,
             "present_bytes": damage_pixels * 4,
             "ipc": 0,
+            "ipc_render_counters_available": 1,
             "ipc_render_requests": 5 if is_close else 3,
             "ipc_render_batches": 2 if is_close else 2,
             "input": input_events,
@@ -458,7 +459,7 @@ class Desk03ComparisonTests(unittest.TestCase):
             self.assertIn("## Workload volume and total work", report)
             self.assertIn("## Current-only userland composition cost", report)
             self.assertIn("## Current-only IPC render batching", report)
-            self.assertIn("| 06-close-and-underlay-restoration | 5 | 2 | 3 |", report)
+            self.assertIn("| 06-close-and-underlay-restoration | measured | 5 | 2 | 3 |", report)
             self.assertIn("| 06-close-and-underlay-restoration | 10.00 | 5.00 | 500.00 | 120.00 | 8.00 | 2.00 | 30 |", report)
             self.assertIn("## Current-only scene candidate and client-copy work", report)
             self.assertIn(
