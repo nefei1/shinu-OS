@@ -4249,7 +4249,7 @@ mod tests {
         prepared: PreparedDamageCandidates,
         ordered: &[RenderElement],
     ) -> usize {
-        let mut count = if prepared.occlusion_floor.is_none() {
+        let mut count: usize = if prepared.occlusion_floor.is_none() {
             1
         } else {
             0
@@ -4647,7 +4647,7 @@ mod tests {
             let mut batched = Canvas::new(320, 240, 320 * 240 * 4).unwrap();
             let _ = composite_region_with_test_batch(manager, &mut batched, 0, 0, damage);
             assert_eq!(
-                batched.pixels, direct.pixels,
+                batched.pixels(), direct.pixels(),
                 "warmup output mismatch for {name}"
             );
             std::hint::black_box((&direct, &batched));
