@@ -23,8 +23,8 @@ use shinu_userland::{
     shm_unmap, spawn_with_stdio_v2,
     terminal::{
         AnsiParser, EditKey, PasteDecision, PastePreview, Scrollback, TERMINAL_CLIPBOARD_MAX_BYTES,
-        TERMINAL_COLUMNS_MAX, TERMINAL_ROWS_MAX, TerminalAction, TerminalEditor, TerminalScreen,
-        TextSelection,
+        TERMINAL_COLUMNS_MAX, TERMINAL_ROWS_MAX, TerminalAction, TerminalCell, TerminalEditor,
+        TerminalScreen, TextSelection,
     },
     wait, wait_any, write_all,
 };
@@ -344,7 +344,12 @@ fn draw_terminal_row_text(canvas: &mut Canvas, cells: &[TerminalCell], x: i32, y
             length += character.len();
         }
         let text = core::str::from_utf8(&encoded[..length]).unwrap_or("");
-        canvas.draw_text(x.saturating_add((start as i32).saturating_mul(6)), y, text, text_color);
+        canvas.draw_text(
+            x.saturating_add((start as i32).saturating_mul(6)),
+            y,
+            text,
+            text_color,
+        );
         start = end;
     }
 }
@@ -2824,23 +2829,43 @@ mod tests {
         let cells = [
             TerminalCell {
                 character: 'A',
-                style: TerminalStyle { foreground: 7, background: 0, bold: false },
+                style: TerminalStyle {
+                    foreground: 7,
+                    background: 0,
+                    bold: false,
+                },
             },
             TerminalCell {
                 character: ' ',
-                style: TerminalStyle { foreground: 7, background: 0, bold: false },
+                style: TerminalStyle {
+                    foreground: 7,
+                    background: 0,
+                    bold: false,
+                },
             },
             TerminalCell {
                 character: 'B',
-                style: TerminalStyle { foreground: 7, background: 0, bold: false },
+                style: TerminalStyle {
+                    foreground: 7,
+                    background: 0,
+                    bold: false,
+                },
             },
             TerminalCell {
                 character: 'Ж',
-                style: TerminalStyle { foreground: 2, background: 0, bold: true },
+                style: TerminalStyle {
+                    foreground: 2,
+                    background: 0,
+                    bold: true,
+                },
             },
             TerminalCell {
                 character: 'C',
-                style: TerminalStyle { foreground: 2, background: 0, bold: true },
+                style: TerminalStyle {
+                    foreground: 2,
+                    background: 0,
+                    bold: true,
+                },
             },
         ];
         let mut batched = Canvas::new(64, 16, 64 * 16 * 4).unwrap();
