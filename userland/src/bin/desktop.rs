@@ -717,7 +717,9 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
             tile_damages = plan.regions;
         }
         #[cfg(feature = "qemu-self-test")]
-        tile.surface.canvas_mut().reset_render_stats_with_text_timing();
+        tile.surface
+            .canvas_mut()
+            .reset_render_stats_with_text_timing();
         #[cfg(not(feature = "qemu-self-test"))]
         tile.surface.canvas_mut().reset_render_stats();
         let compositor_started = performance_counter_micros();
@@ -1507,7 +1509,7 @@ fn cleanup_process(
             }
         }
     }
-    changed |= manager.close_process(process_id) != 0;
+    changed |= manager.close_process(process_id) != Ok(0);
     send_focus_notifications(manager, clients, manager.focused());
     changed
 }
