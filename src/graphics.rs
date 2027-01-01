@@ -643,9 +643,12 @@ impl Graphics {
             self.surface.pixels[destination_start..destination_start + pixel_count]
                 .copy_from_slice(&pixels[source_start..source_start + pixel_count]);
         } else {
+            // The source rectangle and destination bounds were validated
+            // above. Resolve the first row offsets once and advance by each
+            // buffer's stride for subsequent rows.
+            let mut source_start = source_y * source_width + source_x;
+            let mut destination_start = y * self.surface.width + x;
             for row in 0..height {
-                let source_start = (source_y + row) * source_width + source_x;
-                let destination_start = (y + row) * self.surface.width + x;
                 let source = &pixels[source_start..source_start + width];
                 let destination =
                     &mut self.surface.pixels[destination_start..destination_start + width];
@@ -660,6 +663,10 @@ impl Graphics {
                         let blue = (pixel & 0xFF) as u8;
                         *destination = self.format.pack((red, green, blue));
                     }
+                }
+                if row + 1 < height {
+                    source_start += source_width;
+                    destination_start += self.surface.width;
                 }
             }
         }
