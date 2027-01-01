@@ -4497,6 +4497,9 @@ mod tests {
             execute_test_render_op(output, operation);
         }
         output.reset_clip();
+        // Match the direct path's bounded counter-update cost in the host
+        // benchmark without adding retained composition work to the totals.
+        manager.record_composition_stats(CompositionStats::default());
         stats
     }
 
