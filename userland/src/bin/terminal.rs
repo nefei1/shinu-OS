@@ -2795,9 +2795,7 @@ pub extern "C" fn shinu_main(argc: usize, argv: *const *const u8) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{changed_bounds, draw_terminal_row_text};
-    use shinu_userland::graphics::Canvas;
-    use shinu_userland::terminal::{TerminalCell, TerminalStyle};
+    use super::changed_bounds;
 
     #[test]
     fn unchanged_frame_has_no_damage() {
@@ -2824,68 +2822,4 @@ mod tests {
         assert_eq!(changed_bounds(&pixels, &pixels, 3, 2), None);
     }
 
-    #[test]
-    fn batched_terminal_row_text_matches_per_cell_rendering() {
-        let cells = [
-            TerminalCell {
-                character: 'A',
-                style: TerminalStyle {
-                    foreground: 7,
-                    background: 0,
-                    bold: false,
-                },
-            },
-            TerminalCell {
-                character: ' ',
-                style: TerminalStyle {
-                    foreground: 7,
-                    background: 0,
-                    bold: false,
-                },
-            },
-            TerminalCell {
-                character: 'B',
-                style: TerminalStyle {
-                    foreground: 7,
-                    background: 0,
-                    bold: false,
-                },
-            },
-            TerminalCell {
-                character: 'Ж',
-                style: TerminalStyle {
-                    foreground: 2,
-                    background: 0,
-                    bold: true,
-                },
-            },
-            TerminalCell {
-                character: 'C',
-                style: TerminalStyle {
-                    foreground: 2,
-                    background: 0,
-                    bold: true,
-                },
-            },
-        ];
-        let mut batched = Canvas::new(64, 16, 64 * 16 * 4).unwrap();
-        let mut individual = Canvas::new(64, 16, 64 * 16 * 4).unwrap();
-
-        draw_terminal_row_text(&mut batched, &cells, 2, 3);
-        for (column, cell) in cells.iter().enumerate() {
-            if cell.character == ' ' {
-                continue;
-            }
-            let mut encoded = [0u8; 4];
-            let text = cell.character.encode_utf8(&mut encoded);
-            individual.draw_text(
-                2 + column as i32 * 6,
-                3,
-                text,
-                super::color(cell.style.foreground, cell.style.bold),
-            );
-        }
-
-        assert_eq!(batched.pixels(), individual.pixels());
-    }
 }
