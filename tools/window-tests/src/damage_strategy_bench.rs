@@ -1293,10 +1293,12 @@ fn report_bounded_render_operation_batching_costs() {
         .map(|index| (index as u32 * 29) & 0x00FF_FFFF)
         .collect();
     println!(
-        "{:<22} {:>12} {:>12} {:>10} {:>10} {:>12} {:>10} {:>10} {:>12}",
+        "{:<22} {:>12} {:>12} {:>12} {:>12} {:>10} {:>10} {:>12} {:>10} {:>10} {:>12}",
         "workload",
         "direct ns",
-        "batch build+run ns",
+        "batch setup ns",
+        "batch exec ns",
+        "batch total ns",
         "direct ops",
         "batch ops",
         "candidates",
@@ -1306,6 +1308,8 @@ fn report_bounded_render_operation_batching_costs() {
     );
     for (name, windows, damages) in render_batch_traces() {
         let mut direct_samples = Vec::with_capacity(REPEATS);
+        let mut setup_samples = Vec::with_capacity(REPEATS);
+        let mut execute_samples = Vec::with_capacity(REPEATS);
         let mut batch_samples = Vec::with_capacity(REPEATS);
         let mut direct_checksum = 0u64;
         let mut batch_checksum = 0u64;
@@ -1323,8 +1327,16 @@ fn report_bounded_render_operation_batching_costs() {
 
             let mut batch_pixels = vec![0u32; WIDTH * HEIGHT];
             let start = Instant::now();
-            final_stats = compose_batched_scene(&windows, &damages, &source, &mut batch_pixels);
-            batch_samples.push(start.elapsed().as_nanos());
+            let (batches, mut stats) = build_render_batches(&windows, &damages);
+            let setup_ns = start.elapsed().as_nanos();
+            setup_samples.push(setup_ns);
+            let start = Instant::now();
+            stats.fallback_operations =
+                execute_render_batches(&windows, &damages, &batches, &source, &mut batch_pixels);
+            let execute_ns = start.elapsed().as_nanos();
+            execute_samples.push(execute_ns);
+            batch_samples.push(setup_ns.saturating_add(execute_ns));
+            final_stats = stats;
             batch_checksum = batch_checksum.wrapping_add(
                 batch_pixels.iter().step_by(97).map(|pixel| u64::from(*pixel)).sum::<u64>()
             );
@@ -1333,9 +1345,11 @@ fn report_bounded_render_operation_batching_costs() {
         }
         assert_eq!(direct_checksum, batch_checksum);
         println!(
-            "{:<22} {:>12} {:>12} {:>10} {:>10} {:>12} {:>10} {:>10.2} {:>12}",
+            "{:<22} {:>12} {:>12} {:>12} {:>12} {:>10} {:>10} {:>12} {:>10} {:>10.2} {:>12}",
             name,
             percentile_ns(&mut direct_samples, 50),
+            percentile_ns(&mut setup_samples, 50),
+            percentile_ns(&mut execute_samples, 50),
             percentile_ns(&mut batch_samples, 50),
             final_direct_stats.operations,
             final_stats.batched_operations + final_stats.fallback_operations,
