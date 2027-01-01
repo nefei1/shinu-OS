@@ -1644,6 +1644,7 @@ fn run() -> i64 {
         // IPC handlers mutate retained scene state and report whether one
         // composition is needed after the complete IPC/input batch is drained.
         let mut ipc_needs_render = false;
+        let mut ipc_render_batch_pending = false;
         let mut resize_composed_pending = false;
         if ready & WAIT_ANY_IPC != 0 {
             loop {
@@ -1676,6 +1677,7 @@ fn run() -> i64 {
                         PERF_IPC_RENDER_REQUESTS.fetch_add(1, Ordering::Relaxed);
                     }
                     ipc_needs_render |= message_needs_render;
+                    ipc_render_batch_pending |= message_needs_render;
                 }
             }
         }
@@ -2144,7 +2146,7 @@ fn run() -> i64 {
             }
         }
         if input_needs_render || ipc_needs_render {
-            if ipc_needs_render {
+            if ipc_render_batch_pending {
                 PERF_IPC_RENDER_BATCHES.fetch_add(1, Ordering::Relaxed);
             }
             let rendered = render(&mut manager, &mut surface, cursor);
