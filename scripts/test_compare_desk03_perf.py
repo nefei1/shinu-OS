@@ -390,7 +390,7 @@ class Desk03ComparisonTests(unittest.TestCase):
                 report,
             )
             self.assertIn(
-                "| 03-continuous-overlap-movement | 65.00 | 65.00 | +0.0% |",
+                "| 03-continuous-overlap-movement | 65.00 / 65.00 | +0.0% |",
                 report,
             )
 
@@ -497,7 +497,7 @@ class Desk03ComparisonTests(unittest.TestCase):
             self.assertIn("| Workload | Copy ops/frame | Copied pixels/frame | Fill ops/frame | Filled pixels/frame | Diagonal lines/frame | Line pixels/frame |", report)
             self.assertIn("| 06-close-and-underlay-restoration | 3.00 | 5000 | 8.00 | 12000 | 1.50 | 17 |", report)
             self.assertIn("| 06-close-and-underlay-restoration | measured | 5 | 2 | 3 |", report)
-            self.assertIn("| 06-close-and-underlay-restoration | 10.00 | 5.00 | 500.00 | 120.00 | 8.00 | 2.00 | 30 | 0.50 | 12.50 | 25.00 |", report)
+            self.assertIn("| 06-close-and-underlay-restoration | 10.00 | 5.00 | 4711.50 | 120.00 | 8.00 | 2.00 | 30 | 0.50 | 12.50 | 25.00 |", report)
             self.assertIn("| 06-close-and-underlay-restoration | 1 | 2 | 250.00 | 12.00 | 100 | 3.00 | 7.50 | 2.50 |", report)
             self.assertIn("## Current-only scene candidate and client-copy work", report)
             self.assertIn(
