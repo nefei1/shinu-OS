@@ -48,10 +48,10 @@ class GuestPerfReportParserTests(unittest.TestCase):
     def test_terminal_perf_records_are_parsed_separately_from_compositor_reports(self) -> None:
         log = (
             "SHINU_PERF_TERMINAL interval_ms=1200 render_calls=3 render_us=900 "
-            "text_glyphs=80 text_pixels=640\n"
+            "text_glyphs=80 text_pixels=640 text_render_us=120\n"
             "SHINU_PERF frames=4 render_calls=4\n"
             "SHINU_PERF_TERMINAL interval_ms=1000 render_calls=2 render_us=500 "
-            "text_glyphs=20 text_pixels=160\n"
+            "text_glyphs=20 text_pixels=160 text_render_us=80\n"
         )
 
         terminal = parse_terminal_perf_reports(log)
