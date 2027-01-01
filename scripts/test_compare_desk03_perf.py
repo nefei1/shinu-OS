@@ -462,7 +462,7 @@ class Desk03ComparisonTests(unittest.TestCase):
             report = output_path.read_text(encoding="utf-8")
             self.assertIn("## Workload volume and total work", report)
             self.assertIn("## Current-only userland composition cost", report)
-            self.assertIn("|---|---:|---:|---:|---:|---:|---:|---:|", report)
+            self.assertIn("|---|---:|---:|---:|---:|---:|---:|---:|---:|", report)
             self.assertIn("## Current-only IPC render batching", report)
             self.assertIn("| Workload | Samples | Terminal render calls | Terminal render µs/call | Text glyphs/render | Text pixels/render | Text raster µs/render |", report)
             self.assertIn("| Workload | Copy ops/frame | Copied pixels/frame | Fill ops/frame | Filled pixels/frame | Diagonal lines/frame | Line pixels/frame |", report)
