@@ -2499,9 +2499,9 @@ mod tests {
     #[test]
     fn normalized_overlapping_damage_matches_full_scene_recomposition() {
         let mut manager = WindowManager::new();
-        let id = manager.create(rect(10, 10, 60, 40), b"Overlap").unwrap();
+        let id = manager.create(rect(10, 10, 96, 64), b"Overlap").unwrap();
         manager
-            .present(id, 1, &alloc::vec![0x0011_2233; 60 * 40])
+            .present(id, 1, &alloc::vec![0x0011_2233; 96 * 64])
             .unwrap();
         let mut incremental = Canvas::new(100, 80, 100 * 80 * 4).unwrap();
         manager.composite(&mut incremental);
@@ -2793,7 +2793,7 @@ mod tests {
     fn setting_identical_title_does_not_invalidate_output_or_rebuild_plan() {
         let mut manager = WindowManager::new();
         let id = manager
-            .create(rect(12, 14, 80, 60), b"Stable title")
+            .create(rect(12, 14, 96, 64), b"Stable title")
             .unwrap();
         assert!(manager.prepare_render_plan());
         manager.clear_damage();
@@ -3541,10 +3541,10 @@ mod tests {
         let mut manager = WindowManager::new();
         let lower = manager.create(rect(0, 0, 200, 160), b"Lower").unwrap();
         let left = manager
-            .create(rect(20, 30, 50, 100), b"Left cover")
+            .create(rect(20, 30, 96, 100), b"Left cover")
             .unwrap();
         let right = manager
-            .create(rect(65, 30, 50, 100), b"Right cover")
+            .create(rect(121, 30, 96, 100), b"Right cover")
             .unwrap();
 
         let left_outer = manager.rect(left).unwrap().outer_rect().unwrap();
@@ -3676,7 +3676,7 @@ mod tests {
             "four duplicate regions normalize to one region and should not trigger dense promotion"
         );
         assert_eq!(plan.input_region_count, 4);
-        assert_eq!(plan.input_pixels, 7_500);
+        assert_eq!(plan.input_pixels, 6_750);
         assert_eq!(plan.regions[0], Some(rect(0, 0, 75, 100)));
         assert!(plan.regions[1..].iter().all(Option::is_none));
     }
@@ -3687,7 +3687,7 @@ mod tests {
         let tile = rect(0, 0, 100, 100);
         let mut damages = [None; 16];
         for damage in &mut damages {
-            *damage = Some(rect(10, 10, 75, 100));
+            *damage = Some(rect(10, 10, 75, 90));
         }
 
         let plan = manager.plan_output_damage(&damages, tile);
@@ -3811,13 +3811,13 @@ mod tests {
     #[test]
     fn prepared_damage_composition_matches_general_normalizing_path() {
         let mut manager = WindowManager::new();
-        let lower = manager.create(rect(10, 10, 80, 60), b"Lower").unwrap();
-        let upper = manager.create(rect(35, 25, 50, 40), b"Upper").unwrap();
+        let lower = manager.create(rect(10, 10, 96, 64), b"Lower").unwrap();
+        let upper = manager.create(rect(35, 25, 96, 64), b"Upper").unwrap();
         manager
-            .present(lower, 1, &alloc::vec![0x0011_2233; 80 * 60])
+            .present(lower, 1, &alloc::vec![0x0011_2233; 96 * 64])
             .unwrap();
         manager
-            .present(upper, 1, &alloc::vec![0x0044_5566; 50 * 40])
+            .present(upper, 1, &alloc::vec![0x0044_5566; 96 * 64])
             .unwrap();
 
         let mut prepared_output = Canvas::new(120, 100, 120 * 100 * 4).unwrap();
