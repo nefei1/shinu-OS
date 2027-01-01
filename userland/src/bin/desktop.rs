@@ -581,6 +581,19 @@ fn cursor_intersects_damage(cursor: (i32, i32), damage: WindowRect) -> bool {
         && cursor_top < damage_bottom
 }
 
+/// Returns whether a render request can change the visible output.
+/// Scene mutations must already have invalidated their old/new visual bounds;
+/// cursor movement is tracked separately because it is composed by this loop.
+fn has_pending_visual_work(
+    manager: &WindowManager,
+    output: &DesktopOutput,
+    cursor: (i32, i32),
+) -> bool {
+    output.last_cursor != Some(cursor)
+        || manager.pending_damage_overflowed()
+        || manager.pending_damage_regions().iter().any(Option::is_some)
+}
+
 fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32, i32)) -> bool {
     PERF_RENDER_CALLS.fetch_add(1, Ordering::Relaxed);
     let render_started = performance_counter_micros();
@@ -2167,14 +2180,21 @@ fn run() -> i64 {
             if ipc_render_batch_pending {
                 PERF_IPC_RENDER_BATCHES.fetch_add(1, Ordering::Relaxed);
             }
-            let rendered = render(&mut manager, &mut surface, cursor);
-            #[cfg(not(feature = "qemu-self-test"))]
-            let _ = rendered;
-            #[cfg(feature = "qemu-self-test")]
-            if rendered && resize_composed_pending {
-                // Emit only after the batch's final resized frame reached the
-                // display surface, even when client/input updates joined it.
-                let _ = write_all(STDERR, b"SHINU_DESK03_RESIZE_COMPOSED\n");
+            if has_pending_visual_work(&manager, &surface, cursor) {
+                let rendered = render(&mut manager, &mut surface, cursor);
+                #[cfg(not(feature = "qemu-self-test"))]
+                let _ = rendered;
+                #[cfg(feature = "qemu-self-test")]
+                if rendered && resize_composed_pending {
+                    // Emit only after the batch's final resized frame reached the
+                    // display surface, even when client/input updates joined it.
+                    let _ = write_all(STDERR, b"SHINU_DESK03_RESIZE_COMPOSED\n");
+                }
+            } else {
+                // Keep the no-damage accounting and latency-boundary semantics
+                // without entering the render planner or compositor.
+                PERF_NO_DAMAGE.fetch_add(1, Ordering::Relaxed);
+                PERF_LAST_INPUT_US.store(0, Ordering::Relaxed);
             }
         }
         flush_pending_frame_acks(&mut manager, &mut surface, cursor, &mut clients);
