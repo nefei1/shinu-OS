@@ -1389,7 +1389,7 @@ fn render_operation_batch_merges_adjacent_compatible_row_operations() {
 }
 
 #[test]
-#[ignore = "explicit benchmark report"]
+#[ignore = "host-side benchmark: cargo test -p shinu-window-tests report_bounded_render_operation_batching_costs -- --ignored --nocapture"]
 fn report_bounded_render_operation_batching_costs() {
     let source: Vec<u32> = (0..RENDER_SOURCE_STRIDE * RENDER_SOURCE_STRIDE)
         .map(|index| (index as u32 * 29) & 0x00FF_FFFF)
