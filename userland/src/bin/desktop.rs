@@ -2145,7 +2145,6 @@ fn run() -> i64 {
                 // display surface, even when client/input updates joined it.
                 let _ = write_all(STDERR, b"SHINU_DESK03_RESIZE_COMPOSED\n");
             }
-            resize_composed_pending = false;
         }
         flush_pending_frame_acks(&mut manager, &mut surface, cursor, &mut clients);
         let loop_finished_us = performance_counter_micros();
