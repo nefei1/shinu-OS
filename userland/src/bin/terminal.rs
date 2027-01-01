@@ -30,7 +30,7 @@ use shinu_userland::{
 };
 
 #[cfg(feature = "qemu-self-test")]
-use shinu_userland::{performance_counter_micros, uptime_millis, STDERR};
+use shinu_userland::{STDERR, performance_counter_micros, uptime_millis};
 
 const WIDTH: usize = 800;
 const HEIGHT: usize = 480;
