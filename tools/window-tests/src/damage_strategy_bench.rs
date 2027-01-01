@@ -946,6 +946,32 @@ fn scanline_fragmented_rows_coalesce_without_scanning_prior_output() {
 }
 
 #[test]
+fn scanline_output_merges_identical_vertical_runs_but_keeps_changed_widths_separate() {
+    let mut damage = ScanlineDamage::new();
+    let input = [
+        rect(10, 0, 10, 3),
+        rect(40, 0, 10, 1),
+        rect(40, 1, 15, 1),
+        rect(40, 2, 10, 1),
+    ];
+    for span in input {
+        damage.mark(span);
+    }
+
+    let output = damage.output();
+    assert_eq!(
+        output,
+        vec![
+            rect(10, 0, 10, 3),
+            rect(40, 0, 10, 1),
+            rect(40, 1, 15, 1),
+            rect(40, 2, 10, 1),
+        ]
+    );
+    metrics(&output, &coverage(&input));
+}
+
+#[test]
 fn scanline_spans_preserve_coverage_across_insertion_orders_and_capacity_fallback() {
     let spans = [
         rect(90, 0, 20, 1),
