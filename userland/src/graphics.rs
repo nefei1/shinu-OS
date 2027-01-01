@@ -716,9 +716,9 @@ impl Canvas {
                 || glyph_y >= clip_bottom as i64
             {
                 x = x.saturating_add(6);
-                if x >= self.width as i32 {
-                    break;
-                }
+                // Keep scanning for a newline: the next line resets x to
+                // origin_x and may become visible even when this line has
+                // already advanced beyond the right edge.
                 continue;
             }
 
@@ -738,9 +738,9 @@ impl Canvas {
                 line_damage_right = 0;
                 line_damage_bottom = 0;
                 x = x.saturating_add(6);
-                if x >= self.width as i32 {
-                    break;
-                }
+                // Keep scanning for a newline: the next line resets x to
+                // origin_x and may become visible even when this line has
+                // already advanced beyond the right edge.
                 continue;
             }
             let rows = glyph(character);
@@ -797,9 +797,6 @@ impl Canvas {
             }
 
             x = x.saturating_add(6);
-            if x >= self.width as i32 {
-                break;
-            }
         }
         if line_damage_left < line_damage_right && line_damage_top < line_damage_bottom {
             self.mark(line_damage_left, line_damage_top, line_damage_right, line_damage_bottom);
