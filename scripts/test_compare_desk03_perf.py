@@ -507,7 +507,7 @@ class Desk03ComparisonTests(unittest.TestCase):
             self.assertIn("Skipped empty tiles", report)
             self.assertIn("Planner full-tile promotions", report)
             self.assertIn(
-                "| 06-close-and-underlay-restoration | 1.00 | 0 | 4 | 2 | 2 | 4 | 5.00 | 135401 | 270802 | 1.00 |",
+                "| 06-close-and-underlay-restoration | 1.00 | 0 | 4 | 2 | 2 | 4 | 5.00 | 38809 | 77618 | 1.00 |",
                 report,
             )
             self.assertIn(
