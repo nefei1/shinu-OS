@@ -1476,12 +1476,12 @@ fn cleanup_process(
     process_id: u64,
     clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
     manager: &mut WindowManager,
-    surface: &mut DesktopOutput,
-    cursor: (i32, i32),
-) {
+) -> bool {
+    let mut changed = false;
     for slot in 0..clients.len() {
         if clients[slot].is_some_and(|client| client.process_id == process_id) {
             if let Some(client) = clients[slot].take() {
+                changed = true;
                 if let Some(reply) = client.pending_clipboard_reply {
                     if let Some(handle) = reply.close_handle {
                         let _ = shm_revoke(handle);
@@ -1494,9 +1494,9 @@ fn cleanup_process(
             }
         }
     }
-    let _ = manager.close_process(process_id);
+    changed |= manager.close_process(process_id) != 0;
     send_focus_notifications(manager, clients, manager.focused());
-    let _ = render(manager, surface, cursor);
+    changed
 }
 
 fn run() -> i64 {
@@ -1627,7 +1627,7 @@ fn run() -> i64 {
                     let _ = shinu_userland::terminate_child(child);
                     let mut status = 0;
                     let _ = wait(child, &mut status);
-                    cleanup_process(child, &mut clients, &mut manager, &mut surface, cursor);
+                    let _ = cleanup_process(child, &mut clients, &mut manager);
                 }
             }
             // The kernel restores focus to the live parent when this process exits.
@@ -2103,10 +2103,6 @@ fn run() -> i64 {
             }
         }
 
-        if input_needs_render || ipc_needs_render {
-            let _ = render(&mut manager, &mut surface, cursor);
-        }
-
         if ready & WAIT_ANY_CHILD != 0 {
             for child in &mut children {
                 if *child == 0 {
@@ -2118,7 +2114,7 @@ fn run() -> i64 {
                     if status != 0 {
                         exit_status = status;
                     }
-                    cleanup_process(*child, &mut clients, &mut manager, &mut surface, cursor);
+                    ipc_needs_render |= cleanup_process(*child, &mut clients, &mut manager);
                     #[cfg(feature = "qemu-self-test")]
                     {
                         let _ = write_all(STDERR, b"SHINU_DESK03_CLIENT_EXITED\n");
@@ -2139,6 +2135,9 @@ fn run() -> i64 {
                 let _ = write_all(STDERR, b"SHINU_DESK03_SESSION_EXIT_OK\n");
                 return exit_status;
             }
+        }
+        if input_needs_render || ipc_needs_render {
+            let _ = render(&mut manager, &mut surface, cursor);
         }
         flush_pending_frame_acks(&mut manager, &mut surface, cursor, &mut clients);
         let loop_finished_us = performance_counter_micros();
