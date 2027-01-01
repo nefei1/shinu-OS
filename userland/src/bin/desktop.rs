@@ -989,7 +989,8 @@ fn handle_message(
         }
         #[cfg(feature = "qemu-self-test")]
         let _ = write_all(STDERR, b"SHINU_DESK03_WINDOW_READY\n");
-        return true;
+        // Creation must present before the synchronous initial-frame ACK.
+        return false;
     }
 
     let Some(slot) = client_index(clients, sender, message.window_id) else {
@@ -1031,7 +1032,7 @@ fn handle_message(
         if close_pending {
             clients[slot] = None;
             send_focus_notifications(manager, clients, manager.focused());
-            return render(manager, surface, cursor);
+            return true;
         }
         return false;
     }
@@ -1068,7 +1069,7 @@ fn handle_message(
             clients[slot] = None;
         }
         send_focus_notifications(manager, clients, manager.focused());
-        return render(manager, surface, cursor);
+        return true;
     }
 
     if message.kind == WindowMessageKind::Present as u16 {
@@ -1201,7 +1202,9 @@ fn handle_message(
             // emitted only after the new outer frame reached the display surface.
             let _ = write_all(STDERR, b"SHINU_DESK03_RESIZE_COMPOSED\n");
         }
-        return rendered;
+        // Resize composition is kept synchronous with its guest-test
+        // acknowledgement; do not request a second batch render.
+        return false;
     }
 
     if message.kind == WindowMessageKind::SetTitle as u16 {
@@ -1264,9 +1267,9 @@ fn handle_message(
             client.pending_title_length = 0;
             client.pending_title_received = 0;
             client.pending_title.fill(0);
-            return render(manager, surface, cursor);
+            return true;
         }
-        return true;
+        return false;
     }
 
     if message.kind == WindowMessageKind::ClipboardSet as u16 {
@@ -1312,7 +1315,7 @@ fn handle_message(
         ack.sequence = message.sequence;
         ack.payload[0..8].copy_from_slice(&generation.to_le_bytes());
         send_or_queue_client_reply(clients[slot].as_mut().unwrap(), ack, None);
-        return true;
+        return false;
     }
 
     if message.kind == WindowMessageKind::ClipboardGet as u16 {
@@ -1358,7 +1361,7 @@ fn handle_message(
             .copy_from_slice(&(if token == 0 { 0u32 } else { text.len() as u32 }).to_le_bytes());
         data.payload[12..20].copy_from_slice(&generation.to_le_bytes());
         send_or_queue_client_reply(clients[slot].as_mut().unwrap(), data, retained_handle);
-        return true;
+        return false;
     }
     false
 }
@@ -1637,6 +1640,9 @@ fn run() -> i64 {
             wait_any_reported = true;
         }
 
+        // IPC handlers mutate retained scene state and report whether one
+        // composition is needed after the complete IPC/input batch is drained.
+        let mut ipc_needs_render = false;
         if ready & WAIT_ANY_IPC != 0 {
             loop {
                 let mut bytes = [0u8; 64];
@@ -1650,7 +1656,7 @@ fn run() -> i64 {
                 }
                 if received as usize == bytes.len() {
                     PERF_IPC_MESSAGES.fetch_add(1, Ordering::Relaxed);
-                    let _ = handle_message(
+                    ipc_needs_render |= handle_message(
                         &bytes,
                         sender,
                         &mut manager,
@@ -2097,7 +2103,7 @@ fn run() -> i64 {
             }
         }
 
-        if input_needs_render {
+        if input_needs_render || ipc_needs_render {
             let _ = render(&mut manager, &mut surface, cursor);
         }
 
