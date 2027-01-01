@@ -1101,6 +1101,7 @@ def run_desktop_perf_suite(
             "compositor_client_copied_pixels": total("copied_pixels"),
             "compositor_text_glyphs": total("text_glyphs"),
             "compositor_text_pixels": total("text_pixels"),
+            "compositor_text_us": total("text_render_us"),
             "bulk_copy_ops": total("bulk_copy_ops"),
             "bulk_copy_pixels": total("bulk_copy_pixels"),
             "bulk_fill_ops": total("bulk_fill_ops"),
@@ -1125,6 +1126,7 @@ def run_desktop_perf_suite(
             "terminal_render_us": sum_perf_counter(terminal_parsed, "render_us"),
             "terminal_text_glyphs": sum_perf_counter(terminal_parsed, "text_glyphs"),
             "terminal_text_pixels": sum_perf_counter(terminal_parsed, "text_pixels"),
+            "terminal_text_render_us": sum_perf_counter(terminal_parsed, "text_render_us"),
         }
         for metric, prefix in (
             ("frame_interval", "fi"),
@@ -1140,6 +1142,14 @@ def run_desktop_perf_suite(
         aggregate["average_compositor_text_glyphs_per_frame"] = (
             round(aggregate["compositor_text_glyphs"] / aggregate["frames"], 2)
             if aggregate["frames"] else 0.0
+        )
+        aggregate["average_compositor_text_render_us_per_frame"] = (
+            round(aggregate["compositor_text_us"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_terminal_text_render_us_per_render"] = (
+            round(aggregate["terminal_text_render_us"] / aggregate["terminal_render_calls"], 2)
+            if aggregate["terminal_render_calls"] else 0.0
         )
         aggregate["average_compositor_text_pixels_per_frame"] = (
             round(aggregate["compositor_text_pixels"] / aggregate["frames"], 2)
