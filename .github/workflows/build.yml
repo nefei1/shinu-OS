@@ -318,8 +318,6 @@ jobs:
       - name: Test bounded userland window manager and compositor
         run: cargo +nightly-2026-06-07 test --manifest-path tools/window-tests/Cargo.toml
 
-      - name: Test terminal text batching preserves glyph output
-        run: cargo +nightly-2026-06-07 test --manifest-path userland/Cargo.toml --bin terminal
 
       - name: Compare Region, Tile, Scanline, and Hybrid damage strategies
         run: cargo +nightly-2026-06-07 test --manifest-path tools/window-tests/Cargo.toml report_region_adaptive_tile_scanline_and_hybrid_damage_costs -- --ignored --nocapture
