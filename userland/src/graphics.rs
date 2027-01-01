@@ -15,6 +15,8 @@ pub struct CanvasRenderStats {
     pub text_pixels: u64,
     /// Time spent rasterizing text while text telemetry is enabled.
     pub text_render_us: u64,
+    /// Number of text raster calls measured in the diagnostic interval.
+    pub text_render_calls: u64,
 }
 
 #[inline]
@@ -109,6 +111,7 @@ impl Canvas {
         self.render_stats.text_glyphs = 0;
         self.render_stats.text_pixels = 0;
         self.render_stats.text_render_us = 0;
+        self.render_stats.text_render_calls = 0;
         self.text_render_stats_enabled = true;
         self.text_timing_enabled = false;
     }
@@ -126,13 +129,14 @@ impl Canvas {
     }
 
     /// Returns and disables text-raster counters without touching other counters.
-    pub fn take_text_render_stats(&mut self) -> (u64, u64, u64) {
+    pub fn take_text_render_stats(&mut self) -> (u64, u64, u64, u64) {
         self.text_render_stats_enabled = false;
         self.text_timing_enabled = false;
         (
             core::mem::replace(&mut self.render_stats.text_glyphs, 0),
             core::mem::replace(&mut self.render_stats.text_pixels, 0),
             core::mem::replace(&mut self.render_stats.text_render_us, 0),
+            core::mem::replace(&mut self.render_stats.text_render_calls, 0),
         )
     }
 
@@ -858,6 +862,8 @@ impl Canvas {
             self.mark(line_damage_left, line_damage_top, line_damage_right, line_damage_bottom);
         }
         if let Some(started) = text_started {
+            self.render_stats.text_render_calls =
+                self.render_stats.text_render_calls.saturating_add(1);
             self.render_stats.text_render_us = self
                 .render_stats
                 .text_render_us
@@ -2181,7 +2187,7 @@ mod tests {
         canvas.fill_rect(0, 0, 4, 4, 0x0011_2233);
         canvas.draw_text(0, 0, "A", 0x00FF_FFFF);
 
-        let (glyphs, pixels, _render_us) = canvas.take_text_render_stats();
+        let (glyphs, pixels, _render_us, _render_calls) = canvas.take_text_render_stats();
         assert_eq!(glyphs, 1);
         assert_eq!(
             pixels,
