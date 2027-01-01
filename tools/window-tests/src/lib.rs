@@ -26,6 +26,10 @@ pub struct DisplayInfo {
     pub max_surface_bytes: u32,
 }
 
+pub fn performance_counter_micros() -> u64 {
+    0
+}
+
 pub fn display_info() -> Result<DisplayInfo, i64> {
     Ok(DisplayInfo {
         pixel_format: display_abi::DISPLAY_PIXEL_FORMAT_XRGB8888,
