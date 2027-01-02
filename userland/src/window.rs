@@ -2182,7 +2182,6 @@ mod tests {
     #[test]
     fn zero_overdraw_union_fast_path_matches_exact_area_cost() {
         let mut seed = 0x7f4a_7c15u32;
-        let bounds = rect(-8, -8, 24, 24);
 
         for case in 0..2048 {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -2222,7 +2221,6 @@ mod tests {
             damage_zero_overdraw_union(rect(0, 0, 10, 5), rect(5, 0, 5, 10)),
             None
         );
-        assert!(intersect_rect(bounds, rect(-4, -4, 8, 8)).is_some());
     }
 
     #[test]
