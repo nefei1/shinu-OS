@@ -318,6 +318,8 @@ jobs:
       - name: Test bounded userland window manager and compositor
         run: cargo +nightly-2026-06-07 test --manifest-path tools/window-tests/Cargo.toml
 
+      - name: Measure exact damage-union fast path
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/window-tests/Cargo.toml report_zero_overdraw_union_fast_path_cost -- --ignored --nocapture
 
       - name: Compare Region, Tile, Scanline, and Hybrid damage strategies
         run: cargo +nightly-2026-06-07 test --manifest-path tools/window-tests/Cargo.toml report_region_adaptive_tile_scanline_and_hybrid_damage_costs -- --ignored --nocapture
