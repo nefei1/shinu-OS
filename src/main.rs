@@ -251,7 +251,13 @@ pub(crate) fn serial_write(message: &[u8]) {
         serial_write_byte(byte);
     }
 
-    terminal::write_bytes(message);
+    // The graphical desktop server owns the visible session. Mirroring its
+    // periodic diagnostics into the kernel console would synchronously
+    // recompose and present the console over the desktop on every report.
+    // Keep diagnostics on COM1, but leave scanout exclusively to the server.
+    if !scheduler::current_user_has_display_capability() {
+        terminal::write_bytes(message);
+    }
 }
 
 pub(crate) fn serial_write_u64(mut value: u64) {
@@ -282,6 +288,18 @@ pub(crate) fn serial_write_hex(mut value: u64) {
     }
 
     serial_write(&buffer);
+}
+
+fn print_pat_memory_type(entry: u8) {
+    match entry & 0x7 {
+        0 => serial_write(b"UC"),
+        1 => serial_write(b"WC"),
+        4 => serial_write(b"WT"),
+        5 => serial_write(b"WP"),
+        6 => serial_write(b"WB"),
+        7 => serial_write(b"UC-"),
+        _ => serial_write(b"reserved"),
+    }
 }
 
 fn print_cpu_features(features: cpu::CpuFeatures) {
@@ -1072,6 +1090,11 @@ pub extern "C" fn kernel_main() -> ! {
         }
     }
 
+    let framebuffer_mapping = framebuffer_info.map(|info| {
+        let first = info.address() as u64;
+        let last = first + info.scanout_bytes() as u64 - 1;
+        (first, last)
+    });
     let video_ready = framebuffer_info.and_then(|info| terminal::initialize(info).ok());
     if let Some((width, height)) = video_ready {
         input::set_display_size(width, height);
@@ -1085,6 +1108,34 @@ pub extern "C" fn kernel_main() -> ! {
             b"WARNING: framebuffer graphics unavailable; serial console remains active\r\n",
         );
     }
+    if let Some((first, last)) = framebuffer_mapping {
+        if let Some(pat) = cpu::read_pat(cpu_info.features) {
+            let first_index = paging::current_mapping_pat_index(first);
+            let last_index = paging::current_mapping_pat_index(last);
+            serial_write(b"SHINU_FRAMEBUFFER_PAT=");
+            serial_write_hex(pat);
+            serial_write(b" first_index=");
+            if let Some(index) = first_index {
+                serial_write_u64(index as u64);
+                serial_write(b" first_type=");
+                print_pat_memory_type(((pat >> (index * 8)) & 0xFF) as u8);
+            } else {
+                serial_write(b"unmapped");
+            }
+            serial_write(b" last_index=");
+            if let Some(index) = last_index {
+                serial_write_u64(index as u64);
+                serial_write(b" last_type=");
+                print_pat_memory_type(((pat >> (index * 8)) & 0xFF) as u8);
+            } else {
+                serial_write(b"unmapped");
+            }
+            serial_write(b"\r\n");
+        } else {
+            serial_write(b"SHINU_FRAMEBUFFER_PAT=unavailable\r\n");
+        }
+    }
+
     if !syscall::process_permission_mapping_self_test() {
         fail(b"process and user-file permission errors did not map to EACCES");
     }
@@ -1456,7 +1507,9 @@ pub extern "C" fn kernel_main() -> ! {
     pic::initialize_timer();
     serial_write(b"8259 compatibility controller prepared; PIT programmed for 100 Hz\r\n");
 
-    let tsc_frequency_hz = if cpu_info.features.invariant_tsc {
+    let tsc_frequency_hz = if cpu_info.features.tsc
+        && (cpu_info.features.invariant_tsc || cfg!(feature = "qemu-perf-counter"))
+    {
         cpu_info
             .tsc_frequency_hz
             .or_else(pic::calibrate_tsc_frequency)
@@ -1476,6 +1529,14 @@ pub extern "C" fn kernel_main() -> ! {
         );
     }
     serial_write(b"SHINU_CLOCKSOURCE_READY\r\n");
+    if clock::performance_counter_available() {
+        if clock::uses_invariant_tsc() {
+            serial_write(b"SHINU_PERF_CLOCK_SOURCE=INVARIANT_TSC\r\n");
+        } else {
+            serial_write(b"SHINU_PERF_CLOCK_SOURCE=QEMU_CALIBRATED_TSC\r\n");
+        }
+        serial_write(b"SHINU_PERF_CLOCK_READY\r\n");
+    }
 
     let controller_ready = match i8042::initialize() {
         Ok(auxiliary) => {
@@ -1737,7 +1798,6 @@ pub extern "C" fn kernel_main() -> ! {
     if scheduler::start().is_err() {
         fail(b"kernel scheduler start failed");
     }
-
     #[cfg(feature = "smp-test-hooks")]
     {
         if !scheduler::elf_allocation_failure_self_test(userland_bootstrap::shell_binary_for_test())

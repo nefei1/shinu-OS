@@ -15,6 +15,13 @@ static TICKS: AtomicU64 = AtomicU64::new(0);
 static TSC_ENABLED: AtomicBool = AtomicBool::new(false);
 static TSC_START: AtomicU64 = AtomicU64::new(0);
 static TSC_FREQUENCY_HZ: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "qemu-perf-counter")]
+static PERF_TSC_ENABLED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "qemu-perf-counter")]
+static PERF_TSC_FREQUENCY_HZ: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "qemu-perf-counter")]
+static PERF_TSC_STARTS: [AtomicU64; crate::smp_validation::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; crate::smp_validation::MAX_CPUS];
 
 /// Reads the timestamp counter with execution fences on both sides.
 #[inline]
@@ -38,10 +45,9 @@ pub fn read_tsc() -> u64 {
 /// frequency is known. Unsupported systems retain the interrupt-tick fallback.
 pub fn initialize(invariant_tsc: bool, frequency_hz: Option<u64>) -> bool {
     TSC_ENABLED.store(false, Ordering::Relaxed);
-
-    if !invariant_tsc {
-        return false;
-    }
+    TSC_FREQUENCY_HZ.store(0, Ordering::Relaxed);
+    #[cfg(feature = "qemu-perf-counter")]
+    PERF_TSC_ENABLED.store(false, Ordering::Relaxed);
 
     let Some(frequency_hz) = frequency_hz
         .filter(|frequency| (MIN_TSC_FREQUENCY_HZ..=MAX_TSC_FREQUENCY_HZ).contains(frequency))
@@ -49,16 +55,89 @@ pub fn initialize(invariant_tsc: bool, frequency_hz: Option<u64>) -> bool {
         return false;
     };
 
-    TSC_START.store(read_tsc(), Ordering::Relaxed);
     TSC_FREQUENCY_HZ.store(frequency_hz, Ordering::Relaxed);
-    TSC_ENABLED.store(true, Ordering::Release);
-    true
+    if invariant_tsc {
+        TSC_START.store(read_tsc(), Ordering::Relaxed);
+        TSC_ENABLED.store(true, Ordering::Release);
+        return true;
+    }
+
+    // QEMU TCG does not advertise invariant TSC. Its calibrated TSC is used
+    // only for short, per-CPU performance intervals in the opt-in test kernel;
+    // it never becomes the OS uptime clock or a scheduler timeout source.
+    #[cfg(feature = "qemu-perf-counter")]
+    {
+        PERF_TSC_FREQUENCY_HZ.store(frequency_hz, Ordering::Relaxed);
+        PERF_TSC_ENABLED.store(true, Ordering::Release);
+    }
+    false
 }
 
 /// Returns true when the high-resolution invariant-TSC clocksource is active.
 #[inline]
 pub fn uses_invariant_tsc() -> bool {
     TSC_ENABLED.load(Ordering::Acquire)
+}
+
+/// Returns true when a high-resolution counter is available for instrumentation.
+#[inline]
+pub fn performance_counter_available() -> bool {
+    if uses_invariant_tsc() {
+        return true;
+    }
+    #[cfg(feature = "qemu-perf-counter")]
+    {
+        PERF_TSC_ENABLED.load(Ordering::Acquire)
+    }
+    #[cfg(not(feature = "qemu-perf-counter"))]
+    {
+        false
+    }
+}
+
+/// Returns a per-CPU performance timestamp in nanoseconds.
+///
+/// The non-invariant path is compiled only into the dedicated QEMU performance
+/// test kernel. Ring-3 tasks are CPU-pinned, so each CPU gets an independent
+/// origin and no cross-CPU TSC synchronization is assumed.
+pub fn performance_counter_nanos() -> Option<u64> {
+    if uses_invariant_tsc() {
+        return Some(now_nanos());
+    }
+
+    #[cfg(feature = "qemu-perf-counter")]
+    {
+        if !PERF_TSC_ENABLED.load(Ordering::Acquire) {
+            return None;
+        }
+        let cpu_index = crate::smp::current_cpu_index()?;
+        let start = PERF_TSC_STARTS.get(cpu_index)?;
+        let current = read_tsc();
+        let mut encoded_start = start.load(Ordering::Relaxed);
+        if encoded_start == 0 {
+            let candidate = current.wrapping_add(1);
+            encoded_start = match start.compare_exchange(
+                0,
+                candidate,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => candidate,
+                Err(existing) => existing,
+            };
+        }
+        let start_cycles = encoded_start.wrapping_sub(1);
+        let cycles = current.wrapping_sub(start_cycles);
+        return Some(cycles_to_nanos(
+            cycles,
+            PERF_TSC_FREQUENCY_HZ.load(Ordering::Relaxed),
+        ));
+    }
+
+    #[cfg(not(feature = "qemu-perf-counter"))]
+    {
+        None
+    }
 }
 
 /// Records one elapsed timer period. Called only from the timer interrupt path.

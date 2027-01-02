@@ -1,13 +1,12 @@
 name: Build
 
 on:
-  # Run CI for every branch push, including feature branches.
+  # Validate every branch push, including feature branches.
   push:
     branches:
       - '**'
+  # Validate PRs when they first become eligible; subsequent commits are covered by push.
   pull_request:
-    # Push events validate every subsequent commit; PR events are only needed
-    # when the PR first becomes eligible for CI.
     types: [opened, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
@@ -54,6 +53,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
+  actions: read
   contents: read
   packages: read
 
@@ -253,7 +253,7 @@ jobs:
             tools/process-abi-tests/src/lib.rs \
             tools/pipe-tests/src/lib.rs tools/shell-pipeline-tests/src/lib.rs \
             abi/window.rs userland/src/window.rs userland/src/keyboard_layout.rs userland/src/terminal.rs \
-            tools/window-tests/src/lib.rs
+            tools/window-tests/src/lib.rs tools/window-tests/src/damage_strategy_bench.rs
 
       - name: Test SMP topology validation and AP lifecycle transitions
         run: cargo +nightly-2026-06-07 test --manifest-path tools/smp-tests/Cargo.toml
@@ -318,11 +318,26 @@ jobs:
       - name: Test bounded userland window manager and compositor
         run: cargo +nightly-2026-06-07 test --manifest-path tools/window-tests/Cargo.toml
 
+      - name: Measure exact damage-union fast path
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/window-tests/Cargo.toml report_zero_overdraw_union_fast_path_cost -- --ignored --nocapture
+
+      - name: Compare Region, Tile, Scanline, and Hybrid damage strategies
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/window-tests/Cargo.toml report_region_adaptive_tile_scanline_and_hybrid_damage_costs -- --ignored --nocapture
+
+      - name: Measure retained-plan direct and batched composition
+        run: cargo +nightly-2026-06-07 test --manifest-path tools/window-tests/Cargo.toml report_retained_plan_batch_costs -- --ignored --nocapture
+
       - name: Test CI change classification
         run: python3 -m unittest discover -s scripts -p 'test_ci_*.py' -v
 
       - name: Test QEMU marker-driven process runner
         run: python3 -m unittest discover -s scripts -p 'test_qemu_wait_for_markers.py' -v
+
+      - name: Test DESK-03 performance comparison reporting
+        run: python3 -m unittest discover -s scripts -p 'test_compare_desk03_perf.py' -v
+
+      - name: Test guest performance report parsing
+        run: python3 -m unittest discover -s scripts -p 'test_qemu_userland_perf_parser.py' -v
 
   userland-build:
     name: Build and validate freestanding userland
@@ -4672,6 +4687,7 @@ jobs:
           CPUS: ${{ matrix.cpus }}
           DISK_IMAGE: ${{ matrix.disk_image }}
           VIRTIO_MODE: ${{ matrix.virtio_mode }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
 
@@ -4691,6 +4707,16 @@ jobs:
           ovmf_vars="/usr/share/OVMF/OVMF_VARS${ovmf_suffix}"
           cp "$ovmf_vars" "$vars_file"
           rm -f "$log_file" "$debug_file" "$artifact_log" "$artifact_debug" "$qmp_socket"
+          if [ "$variant" = "modern-4cpu" ]; then
+            # The current guest's boot-time VFS self-test mutates the FAT32
+            # fixture (including deleting its alias-collision entries). Keep
+            # an untouched copy before boot so the pinned baseline sees the
+            # exact same pristine workload image.
+            baseline_dir="build/desk03-baseline"
+            mkdir -p "$baseline_dir"
+            baseline_disk="$baseline_dir/virtio-userland-modern-disk.img"
+            cp "$disk_image" "$baseline_disk"
+          fi
           video_args=()
           test_args=()
           if [ "$variant" = "no-framebuffer" ]; then
@@ -4700,9 +4726,21 @@ jobs:
           if [ "$cpus" -gt 1 ]; then
             test_args+=(--smp-only)
           fi
+          if [ "$variant" = "modern-4cpu" ]; then
+            test_args+=(--desktop-perf)
+          fi
+          cpu_args=()
+          if [ "$variant" = "modern-4cpu" ]; then
+            # Expose invariant TSC to both current and pinned baseline guests.
+            # The baseline predates the calibrated-TSC fallback and otherwise
+            # falls back to a 100 Hz tick clock during its boot self-tests.
+            cpu_args=(-cpu qemu64,+invtsc)
+            test_args+=(--cpu-model "qemu64,+invtsc")
+          fi
 
           qemu-system-x86_64 \
             -machine q35 \
+            "${cpu_args[@]}" \
             -smp "$cpus" \
             "${video_args[@]}" \
             -drive "id=blockdisk,file=$disk_image,if=none,format=raw" \
@@ -4730,11 +4768,14 @@ jobs:
             wait "$qemu_pid" 2>/dev/null || true
             cp "$log_file" "$artifact_log" 2>/dev/null || true
             cp "$debug_file" "$artifact_debug" 2>/dev/null || true
+            cp /tmp/*-desk03-perf-*.ppm build/ 2>/dev/null || true
+            cp /tmp/*-desk03-perf-results.json build/ 2>/dev/null || true
           }
           trap cleanup_userland_qemu EXIT
 
           python3 scripts/qemu_userland_test.py \
-            --qmp "$qmp_socket" --log "$log_file" --timeout 180 --cpus "$cpus" "${test_args[@]}"
+            --qmp "$qmp_socket" --log "$log_file" --timeout 180 --cpus "$cpus" \
+            --harness-commit "$GITHUB_SHA" "${test_args[@]}"
           if [ "$variant" = "no-framebuffer" ]; then
             grep -Fq "SHINU_DISPLAY_NO_DEVICE_OK" "$log_file"
           fi
@@ -4767,6 +4808,93 @@ jobs:
 
           cleanup_userland_qemu
           trap - EXIT
+
+          if [ "$variant" = "modern-4cpu" ]; then
+            baseline_source="$RUNNER_TEMP/shinu-os-baseline"
+            baseline_commit="fd035be80833c9fb5a6fe33d23bfeb889574e435"
+
+            # Rebuild the pinned guest from source: the old workflow artifact
+            # has expired, and reusing current binaries would invalidate the
+            # before/after comparison. The CI container runs as root while
+            # checkout files are owned by the runner user; explicitly trust
+            # this workspace before using git worktree in the container.
+            git config --global --add safe.directory "$GITHUB_WORKSPACE"
+            git fetch --no-tags origin "$baseline_commit"
+            git worktree add --detach "$baseline_source" "$baseline_commit"
+            make -C "$baseline_source" virtio-userland-test-image \
+              LIMINE_DIR="$GITHUB_WORKSPACE/tools/limine-12.11.3"
+
+            baseline_iso="$baseline_dir/shinu-virtio-blk-test.iso"
+            cp "$baseline_source/build/shinu-virtio-blk-test.iso" "$baseline_iso"
+            test -s "$baseline_disk"
+
+            # Keep the deterministic current fixture layout, but replace every
+            # executable with its baseline-build counterpart so the guest
+            # kernel and all Ring-3 clients come from the same commit.
+            baseline_bin="$baseline_source/target/userland/test/x86_64-unknown-none/release"
+            baseline_image_spec="$baseline_disk@@$((2048 * 512))"
+            for binary in sh test capacity fault edit desktop terminal demo; do
+              mcopy -o -i "$baseline_image_spec" \
+                "$baseline_bin/$binary" "::/BIN/${binary^^}.ELF"
+            done
+            git worktree remove --force "$baseline_source"
+
+            baseline_vars="$baseline_dir/OVMF_VARS.fd"
+            cp "$ovmf_vars" "$baseline_vars"
+            baseline_log="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-userland-modern-4cpu-baseline.log"
+            baseline_debug="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-userland-modern-4cpu-baseline-debug.log"
+            baseline_qmp_socket="/tmp/shinu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-userland-modern-4cpu-baseline.sock"
+            rm -f "$baseline_log" "$baseline_debug" "$baseline_qmp_socket"
+            baseline_qemu_pid=""
+            cleanup_baseline_qemu() {
+              if [ -n "$baseline_qemu_pid" ]; then
+                kill "$baseline_qemu_pid" 2>/dev/null || true
+                wait "$baseline_qemu_pid" 2>/dev/null || true
+              fi
+              cp "$baseline_log" build/qemu-userland-modern-4cpu-baseline.log 2>/dev/null || true
+              cp "$baseline_debug" build/qemu-userland-modern-4cpu-baseline-debug.log 2>/dev/null || true
+              cp /tmp/*-desk03-perf-*.ppm build/ 2>/dev/null || true
+              cp /tmp/*-desk03-perf-results.json build/ 2>/dev/null || true
+            }
+            qemu-system-x86_64 \
+              -machine q35 \
+              -cpu qemu64,+invtsc \
+              -smp "$cpus" \
+              -drive "id=blockdisk,file=$baseline_disk,if=none,format=raw" \
+              -device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5 \
+              -device pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3 \
+              -device pci-bridge,id=pci.1,bus=pcie_pci,chassis_nr=2,addr=0x1 \
+              -device "virtio-blk-pci,drive=blockdisk,bus=pci.1,addr=0x0,${virtio_mode}" \
+              -netdev user,id=net-rp1 \
+              -device e1000e,netdev=net-rp1,bus=rp1,addr=0x0 \
+              -m 512M \
+              -drive "if=pflash,format=raw,readonly=on,file=$ovmf_code" \
+              -drive "if=pflash,format=raw,file=$baseline_vars" \
+              -cdrom "$baseline_iso" \
+              -boot order=d \
+              -serial "file:$baseline_log" \
+              -qmp "unix:$baseline_qmp_socket,server=on,wait=off" \
+              -monitor none \
+              -display none \
+              -no-reboot \
+              -no-shutdown \
+              -d guest_errors -D "$baseline_debug" \
+              "${video_args[@]}" \
+              >/dev/null 2>&1 &
+            baseline_qemu_pid=$!
+            trap cleanup_baseline_qemu EXIT
+            python3 scripts/qemu_userland_test.py \
+              --qmp "$baseline_qmp_socket" --log "$baseline_log" --timeout 180 \
+              --harness-commit "$GITHUB_SHA" --cpus 4 --smp-only --desktop-perf \
+              --guest-commit "$baseline_commit" --cpu-model "qemu64,+invtsc" \
+              --allow-baseline-visual-mismatch
+            cleanup_baseline_qemu
+            trap - EXIT
+            current_perf_json="build/$(basename "$log_file" .log)-desk03-perf-results.json"
+            baseline_perf_json="build/$(basename "$baseline_log" .log)-desk03-perf-results.json"
+            python3 scripts/compare_desk03_perf.py \
+              "$baseline_perf_json" "$current_perf_json" build/desk03-perf-comparison.md
+          fi
 
           if [ "$transport" = "modern" ] && [ "$cpus" -eq 2 ]; then
             # The remote-CPU timeout/quarantine scenario is required at both
@@ -4835,6 +4963,11 @@ jobs:
             build/qemu-userland-${{ matrix.variant }}.log
             build/qemu-userland-${{ matrix.variant }}-debug.log
             build/qemu-smp-tlb-timeout-*.log
+            build/*-desk03-perf-*.ppm
+            build/*-desk03-perf-results.json
+            build/qemu-userland-modern-4cpu-baseline.log
+            build/qemu-userland-modern-4cpu-baseline-debug.log
+            build/desk03-perf-comparison.md
           if-no-files-found: ignore
 
 

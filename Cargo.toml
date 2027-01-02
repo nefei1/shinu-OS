@@ -9,6 +9,7 @@ limine = "=0.6.5"
 
 [features]
 smp-test-hooks = []
+qemu-perf-counter = []
 
 [profile.dev]
 panic = "abort"

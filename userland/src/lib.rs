@@ -154,32 +154,51 @@ pub fn display_info() -> Result<DisplayInfo, i64> {
     if result < 0 { Err(result) } else { Ok(info) }
 }
 
+/// Reads and resets kernel display-path performance counters.
+pub fn display_perf_counters() -> Result<display_abi::DisplayPerfCounters, i64> {
+    let mut counters = display_abi::DisplayPerfCounters::default();
+    let result = syscall4(
+        60,
+        &mut counters as *mut display_abi::DisplayPerfCounters as u64,
+        core::mem::size_of::<display_abi::DisplayPerfCounters>() as u64,
+        0,
+        0,
+    );
+    if result < 0 {
+        Err(result)
+    } else {
+        Ok(counters)
+    }
+}
+
 /// Creates an opaque process-owned XRGB8888 surface.
 pub fn display_surface_create(width: u32, height: u32, x: i32, y: i32) -> Result<u64, i64> {
     let result = syscall4(45, width as u64, height as u64, x as i64 as u64, y as i64 as u64);
     if result < 0 { Err(result) } else if result == 0 { Err(-5) } else { Ok(result as u64) }
 }
 
-/// Commits only the declared damage rectangle; the kernel copies the data before returning.
+/// Submits a bounded set of damage rectangles in one synchronous present request.
 pub fn display_surface_present(
     handle: u64,
     pixels: &[u32],
-    damage: (u32, u32, u32, u32),
+    damages: &[display_abi::SurfaceDamageRect],
 ) -> i64 {
+    if damages.is_empty() || damages.len() > display_abi::MAX_DAMAGE_RECTS {
+        return -22;
+    }
     let Some(byte_length) = pixels.len().checked_mul(core::mem::size_of::<u32>()) else {
         return -22;
     };
-    let request = display_abi::SurfacePresentRequest {
+    let mut request = display_abi::SurfacePresentRequest {
         version: display_abi::DISPLAY_ABI_VERSION,
         size: core::mem::size_of::<display_abi::SurfacePresentRequest>() as u32,
         handle,
         buffer_ptr: pixels.as_ptr() as u64,
         buffer_length: byte_length as u64,
-        damage_x: damage.0,
-        damage_y: damage.1,
-        damage_width: damage.2,
-        damage_height: damage.3,
+        damage_count: damages.len() as u32,
+        ..display_abi::SurfacePresentRequest::default()
     };
+    request.damages[..damages.len()].copy_from_slice(damages);
     syscall4(46, &request as *const _ as u64, 0, 0, 0)
 }
 
@@ -804,6 +823,34 @@ pub fn take_signal() -> i64 {
 /// Returns monotonic uptime in milliseconds.
 pub fn uptime_millis() -> u64 {
     syscall4(54, 0, 0, 0, 0).max(0) as u64
+}
+
+/// Returns monotonic uptime in nanoseconds using the kernel's calibrated clocksource.
+pub fn uptime_nanos() -> u64 {
+    syscall4(57, 0, 0, 0, 0).max(0) as u64
+}
+
+/// Returns monotonic uptime in microseconds.
+#[inline]
+pub fn uptime_micros() -> u64 {
+    uptime_nanos() / 1_000
+}
+
+/// True when a sub-millisecond performance counter is available.
+pub fn high_resolution_clock_available() -> bool {
+    syscall4(58, 0, 0, 0, 0) > 0
+}
+
+/// Returns a high-resolution, per-CPU performance timestamp in microseconds.
+/// Falls back to coarse monotonic uptime when the platform has no perf counter.
+#[inline]
+pub fn performance_counter_micros() -> u64 {
+    let nanos = syscall4(59, 0, 0, 0, 0);
+    if nanos < 0 {
+        uptime_micros()
+    } else {
+        nanos as u64 / 1_000
+    }
 }
 
 pub fn sleep_millis(milliseconds: u64) -> i64 {

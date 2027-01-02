@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import argparse
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import qemu_uefi
@@ -44,6 +46,21 @@ class QemuUefiTests(unittest.TestCase):
             qemu_uefi.prepare_vars(template, writable)
             self.assertEqual(writable.read_bytes(), b"original-state")
 
+    def test_fresh_variable_store_isolated_from_persistent_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            template = root / "OVMF_VARS.fd"
+            persistent = root / "shinu-ovmf-vars.fd"
+            template.write_bytes(b"fresh-template")
+            persistent.write_bytes(b"existing-user-state")
+            fresh = qemu_uefi.create_fresh_vars(template, root)
+            try:
+                self.assertEqual(fresh.read_bytes(), b"fresh-template")
+                self.assertNotEqual(fresh, persistent)
+                self.assertEqual(persistent.read_bytes(), b"existing-user-state")
+            finally:
+                fresh.unlink(missing_ok=True)
+
     def test_rejects_invalid_existing_variable_store(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -64,7 +81,7 @@ class QemuUefiTests(unittest.TestCase):
         self.assertIn("order=c,strict=on", command)
         self.assertTrue(any("readonly=on,file=OVMF_CODE.fd" in item for item in command))
         self.assertTrue(any("file=OVMF_VARS.fd" in item for item in command))
-        self.assertEqual(command[command.index("-smp") + 1], "1")
+        self.assertEqual(command[command.index("-smp") + 1], str(qemu_uefi.available_host_cpus()))
         self.assertIn("-no-reboot", command)
         self.assertNotIn("-no-shutdown", command)
 
@@ -113,6 +130,7 @@ class QemuUefiTests(unittest.TestCase):
         self.assertIn("--iso", uefi_target)
         self.assertIn("--display", uefi_target)
         self.assertIn("--allow-guest-reboot", uefi_target)
+        self.assertIn("--fresh-vars", uefi_target)
         self.assertNotIn("$(QEMU) -machine", uefi_target)
         self.assertIn("$(QEMU) -machine", bios_target)
         self.assertIn("-cdrom $(ISO_IMAGE)", bios_target)
@@ -141,6 +159,27 @@ class QemuUefiTests(unittest.TestCase):
             Path("OVMF_VARS.fd"), "512M",
         )
         self.assertEqual(command[command.index("-display") + 1], "none")
+
+    def test_auto_cpu_count_respects_process_affinity_and_kernel_limit(self):
+        with mock.patch.object(qemu_uefi.os, "sched_getaffinity", return_value=set(range(8))):
+            self.assertEqual(qemu_uefi.available_host_cpus(), 8)
+        with mock.patch.object(qemu_uefi.os, "sched_getaffinity", return_value=set(range(32))):
+            self.assertEqual(qemu_uefi.available_host_cpus(), 16)
+
+    def test_auto_cpu_count_falls_back_when_affinity_is_unavailable(self):
+        with mock.patch.object(qemu_uefi.os, "sched_getaffinity", side_effect=OSError):
+            with mock.patch.object(qemu_uefi.os, "cpu_count", return_value=6):
+                self.assertEqual(qemu_uefi.available_host_cpus(), 6)
+
+    def test_make_run_defaults_to_auto_cpu_detection(self):
+        makefile = (Path(__file__).resolve().parents[1] / "Makefile").read_text()
+        self.assertIn("QEMU_CPUS ?= auto", makefile)
+
+    def test_cli_cpu_count_is_parsed_as_an_integer(self):
+        self.assertEqual(qemu_uefi.parse_cpu_count("4"), 4)
+        self.assertEqual(qemu_uefi.parse_cpu_count("auto"), "auto")
+        with self.assertRaises(argparse.ArgumentTypeError):
+            qemu_uefi.parse_cpu_count("four")
 
     def test_build_command_accepts_a_bounded_smp_topology(self):
         command = qemu_uefi.build_command(

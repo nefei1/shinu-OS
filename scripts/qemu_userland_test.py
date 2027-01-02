@@ -7,6 +7,7 @@ import argparse
 import json
 import re
 import socket
+import subprocess
 import sys
 import time
 import tomllib
@@ -90,6 +91,114 @@ def wait_for_occurrences(path: Path, marker: str, count: int, timeout: float) ->
         f"last output:\n{last}"
     )
 
+XRGB8888_BYTES_PER_PIXEL = 4
+PERF_FIELD_PATTERN = re.compile(r"([A-Za-z0-9_]+)=([^\s]+)")
+
+
+def parse_perf_report_chunk(chunk: str) -> dict[str, str]:
+    """Parse all key/value fields in one SHINU_PERF multi-line report."""
+    return {key: value for key, value in PERF_FIELD_PATTERN.findall(chunk)}
+
+
+def parse_terminal_perf_reports(log: str) -> list[dict[str, str]]:
+    """Parse terminal-client intervals independently from desktop compositor reports."""
+    prefix = "SHINU_PERF_TERMINAL "
+    return [
+        parse_perf_report_chunk(line[len(prefix):])
+        for line in log.splitlines()
+        if line.startswith(prefix)
+    ]
+
+
+def sum_perf_counter(
+    samples: list[dict[str, str]],
+    key: str,
+    legacy_key: str | None = None,
+    multiplier: int = 1,
+) -> int:
+    """Sum a report counter, falling back to its legacy name when absent/zero."""
+    value = sum(int(item.get(key, "0")) for item in samples)
+    if value == 0 and legacy_key is not None:
+        value = sum(int(item.get(legacy_key, "0")) for item in samples) * multiplier
+    return value
+
+
+def has_compositor_work_counters(samples: list[dict[str, str]]) -> bool:
+    """Distinguish a measured zero from a report predating compositor counters."""
+    return any("windows_examined" in sample for sample in samples)
+
+
+def xrgb8888_copy_bytes(pixel_count: int) -> int:
+    """Return the client-buffer byte volume represented by XRGB8888 pixels."""
+    return pixel_count * XRGB8888_BYTES_PER_PIXEL
+
+PERF_HISTOGRAM_BUCKET_LIMITS_US = (
+    50, 100, 250, 500, 1_000, 2_000, 4_000, 8_000,
+    16_000, 33_000, 66_000, 100_000, 250_000, 500_000,
+    1_000_000, 1_000_000,
+)
+
+
+def aggregate_perf_histogram(
+    samples: list[dict[str, str]], prefix: str
+) -> dict[str, int]:
+    """Merge guest histogram buckets before calculating workload percentiles."""
+    counts = [
+        sum(int(sample.get(f"{prefix}{index}", "0")) for sample in samples)
+        for index in range(len(PERF_HISTOGRAM_BUCKET_LIMITS_US))
+    ]
+    total = sum(counts)
+
+    def percentile(percent: int) -> tuple[int, int]:
+        if total == 0:
+            return 0, 0
+        rank = (total * percent + 99) // 100
+        cumulative = 0
+        for index, count in enumerate(counts):
+            cumulative += count
+            if cumulative >= max(rank, 1):
+                return (
+                    PERF_HISTOGRAM_BUCKET_LIMITS_US[index],
+                    int(index == len(counts) - 1),
+                )
+        return 1_000_000, 1
+
+    p50, p50_over_1s = percentile(50)
+    p95, p95_over_1s = percentile(95)
+    return {
+        "samples": total,
+        "p50_bucket_us": p50,
+        "p50_over_1s": p50_over_1s,
+        "p95_bucket_us": p95,
+        "p95_over_1s": p95_over_1s,
+    }
+
+
+def normalize_serial_diagnostics(output: str) -> str:
+    """Remove asynchronous TTY readiness diagnostics interleaved into shell output."""
+    return re.sub(r"SHINU_TTY_READER_READY pid=\d+ focus=\d+\r?\n?", "", output)
+
+
+def wait_for_serial_occurrences(
+    path: Path, marker: str, count: int, timeout: float
+) -> str:
+    """Wait for shell output while ignoring known interleaved TTY diagnostics."""
+    deadline = time.monotonic() + timeout + 5.0
+    last = ""
+    while time.monotonic() < deadline:
+        try:
+            raw = path.read_text(errors="replace")
+            last = normalize_serial_diagnostics(raw)
+        except FileNotFoundError:
+            pass
+        if last.count(marker) >= count:
+            return last
+        time.sleep(0.1)
+    raise TimeoutError(
+        f"normalized serial log contained {last.count(marker)} occurrences of {marker!r}, "
+        f"expected {count}; last output:\\n{last}"
+    )
+
 def qmp_command(stream, command: str, arguments: dict | None = None) -> dict:
     payload = {"execute": command}
     if arguments is not None:
@@ -101,6 +210,32 @@ def qmp_command(stream, command: str, arguments: dict | None = None) -> dict:
             return response
         if "error" in response:
             raise RuntimeError(f"QMP {command} failed: {response['error']}")
+
+
+def qmp_send_command_async(
+    stream, command: str, arguments: dict, command_id: int
+) -> None:
+    payload = {"execute": command, "arguments": arguments, "id": command_id}
+    stream.write((json.dumps(payload) + "\r\n").encode())
+
+
+def qmp_wait_for_responses(stream, command_ids: list[int]) -> None:
+    pending = set(command_ids)
+    while pending:
+        line = stream.readline()
+        if not line:
+            raise RuntimeError("QMP connection closed while waiting for input events")
+        response = json.loads(line)
+        if "event" in response:
+            continue
+        command_id = response.get("id")
+        if command_id not in pending:
+            raise RuntimeError(f"unexpected QMP response while draining input events: {response}")
+        if "error" in response:
+            raise RuntimeError(f"QMP input-send-event failed: {response['error']}")
+        if "return" not in response:
+            raise RuntimeError(f"unexpected QMP input-send-event response: {response}")
+        pending.remove(command_id)
 
 
 def read_qmp_greeting(stream):
@@ -239,6 +374,51 @@ def wait_for_screen_pixel(
         time.sleep(min(0.1, remaining))
 
 
+def screen_region_pixels(
+    path: Path, x: int, y: int, width: int, height: int
+) -> bytes:
+    screen_width, screen_height, pixels = ppm_image(path)
+    if (
+        x < 0 or y < 0 or width <= 0 or height <= 0
+        or x + width > screen_width or y + height > screen_height
+    ):
+        raise RuntimeError(
+            f"screen region ({x}, {y}, {width}, {height}) is outside "
+            f"{screen_width}x{screen_height}"
+        )
+    stride = screen_width * 3
+    return b"".join(
+        pixels[(y + row) * stride + x * 3:(y + row) * stride + (x + width) * 3]
+        for row in range(height)
+    )
+
+
+def wait_for_screen_region_change(
+    stream,
+    path: Path,
+    baseline_path: Path,
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    timeout: float,
+) -> None:
+    baseline = screen_region_pixels(baseline_path, x, y, width, height)
+    deadline = time.monotonic() + timeout
+    while True:
+        capture_screen(stream, path)
+        current = screen_region_pixels(path, x, y, width, height)
+        if current != baseline:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(
+                f"framebuffer region ({x}, {y}, {width}, {height}) "
+                f"did not change within {timeout:.1f}s"
+            )
+        time.sleep(min(0.05, remaining))
+
+
 def normalize_qmp_key(key: str) -> str:
     # QEMU's QKeyCode enum calls the space bar "spc", not "space".
     return {"space": "spc"}.get(key, key)
@@ -261,6 +441,105 @@ def send_key_event(stream, key: str, down: bool) -> None:
             ]
         },
     )
+
+
+def wait_for_perf_interval(last_report_host_time: float) -> None:
+    # The desktop checks its one-second report deadline only after wait_any
+    # returns. wait_any has no timer deadline, so an early input event can be
+    # consumed before the report is due and leave the guest asleep indefinitely.
+    remaining = 1.25 - (time.monotonic() - last_report_host_time)
+    if remaining > 0:
+        time.sleep(remaining)
+
+
+def wake_event_loop(stream) -> None:
+    # Insert is intercepted by the QEMU self-test desktop before it is counted
+    # or forwarded to clients. It wakes wait_any without rendering or changing
+    # the measured workload.
+    send_key_event(stream, "insert", True)
+    send_key_event(stream, "insert", False)
+
+
+def wait_for_perf_report(
+    log_path: Path,
+    expected_count: int,
+    context: str,
+    last_report_host_time: float,
+    stream,
+    timeout: float,
+    allow_missing_wake_ack: bool = False,
+    legacy_wake_key: str | None = None,
+) -> float:
+    def perf_count() -> int:
+        try:
+            return log_path.read_text(errors="replace").count("SHINU_PERF ")
+        except FileNotFoundError:
+            return 0
+
+    if perf_count() >= expected_count:
+        if legacy_wake_key is not None:
+            send_key_event(stream, legacy_wake_key, False)
+        return time.monotonic()
+
+    wait_for_perf_interval(last_report_host_time)
+    if perf_count() >= expected_count:
+        if legacy_wake_key is not None:
+            send_key_event(stream, legacy_wake_key, False)
+        return time.monotonic()
+
+    if legacy_wake_key is not None:
+        # The pinned guest does not expose the newer Insert wake hook. Repeat
+        # the armed key-down to notify wait_any, then release it after the
+        # report arrives so the next workload starts with a clean key state.
+        send_key_event(stream, legacy_wake_key, True)
+        deadline = time.monotonic() + min(timeout, 30.0)
+        while perf_count() < expected_count:
+            if time.monotonic() >= deadline:
+                last = log_path.read_text(errors="replace") if log_path.exists() else ""
+                raise RuntimeError(
+                    f"{context}: legacy key-down wake did not produce the expected "
+                    f"SHINU_PERF report; last output:\n{last[-1000:]}"
+                )
+            time.sleep(0.02)
+        send_key_event(stream, legacy_wake_key, False)
+        return time.monotonic()
+
+    deadline = time.monotonic() + min(timeout, 30.0)
+    wake_marker = "SHINU_DESK03_PERF_WAKE"
+    while perf_count() < expected_count:
+        try:
+            wake_count = log_path.read_text(errors="replace").count(wake_marker)
+        except FileNotFoundError:
+            wake_count = 0
+        wake_event_loop(stream)
+        poll_deadline = min(deadline, time.monotonic() + 0.25)
+        while time.monotonic() < poll_deadline:
+            try:
+                current_log = log_path.read_text(errors="replace")
+            except FileNotFoundError:
+                current_log = ""
+            if current_log.count("SHINU_PERF ") >= expected_count:
+                return time.monotonic()
+            if (
+                not allow_missing_wake_ack
+                and current_log.count(wake_marker) > wake_count
+            ):
+                # The guest consumed this no-render wake. Give the same event
+                # loop turn time to emit its due report before retrying.
+                while perf_count() < expected_count and time.monotonic() < poll_deadline:
+                    time.sleep(0.02)
+                break
+            time.sleep(0.02)
+        if perf_count() >= expected_count:
+            return time.monotonic()
+        if time.monotonic() >= deadline:
+            last = log_path.read_text(errors="replace") if log_path.exists() else ""
+            raise RuntimeError(
+                f"{context}: serial log contained {perf_count()} occurrences "
+                f"of 'SHINU_PERF ', expected {expected_count}; "
+                f"last output:\n{last[-1000:]}"
+            )
+    return time.monotonic()
 
 
 def press_keys(stream, keys: list[str], hold_seconds: float | None = None) -> None:
@@ -370,6 +649,9 @@ def type_text(stream, text: str) -> None:
         if shifted_key is not None:
             press_keys(stream, ["shift", shifted_key], hold_seconds=0.2)
             continue
+        if character.isalpha() and character.isupper():
+            press_keys(stream, ["shift", character.lower()], hold_seconds=hold_seconds)
+            continue
         key = mapping.get(character, character)
         press_key(stream, key, hold_seconds=hold_seconds)
 
@@ -419,6 +701,1270 @@ def kernel_package_version() -> str:
         return tomllib.load(source)["package"]["version"]
 
 
+def run_desktop_perf_suite(
+    stream,
+    log_path: Path,
+    timeout: float,
+    guest_commit: str | None = None,
+    harness_commit: str | None = None,
+    cpu_model: str = "qemu64",
+    baseline_compat: bool = False,
+) -> None:
+    """Run the bounded nine-workload compositor sample on the 4-vCPU guest."""
+    log_text = log_path.read_text(errors="replace")
+    pointer_x_match = re.search(r"SHINU_DESK03_POINTER_BASELINE_X=(-?\d+)", log_text)
+    pointer_y_match = re.search(r"SHINU_DESK03_POINTER_BASELINE_Y=(-?\d+)", log_text)
+    if pointer_x_match is None or pointer_y_match is None:
+        raise RuntimeError("desktop did not report its initial pointer snapshot")
+    pointer_x = int(pointer_x_match.group(1))
+    pointer_y = int(pointer_y_match.group(1))
+
+    # The performance path returns before the general desktop interaction
+    # tests, so it must select the relative PS/2 mouse explicitly here.
+    # Otherwise QMP relative events may be sent to an absolute tablet and
+    # never reach the guest's PS/2 IRQ/input path.
+    select_ps2_mouse(stream)
+
+    artifact_prefix = f"{log_path.stem}-desk03-perf"
+    initial_screen = log_path.with_name(f"{artifact_prefix}-initial.ppm")
+    screen_width, screen_height = capture_screen(stream, initial_screen)
+    demo_width, demo_height = 360, 200
+    title_height = 22
+    demo_left = 440
+    demo_top = min(560, screen_height - demo_height - title_height)
+    samples: list[dict] = []
+    visual_checks: list[dict] = []
+    last_report_host_time = time.monotonic()
+    try:
+        last_terminal_report_count = len(
+            parse_terminal_perf_reports(log_path.read_text(errors="replace"))
+        )
+    except FileNotFoundError:
+        last_terminal_report_count = 0
+
+    def perf_count() -> int:
+        return log_path.read_text(errors="replace").count("SHINU_PERF ")
+
+    def wait_for_next_perf_report(
+        expected_count: int, context: str, release_legacy_wake: bool = False
+    ) -> None:
+        nonlocal last_report_host_time
+        last_report_host_time = wait_for_perf_report(
+            log_path, expected_count, context, last_report_host_time, stream, timeout,
+            allow_missing_wake_ack=baseline_compat,
+            legacy_wake_key="scroll_lock" if release_legacy_wake else None,
+        )
+
+    legacy_wake_armed = False
+
+    def begin_workload() -> int:
+        nonlocal legacy_wake_armed
+        if baseline_compat:
+            if legacy_wake_armed:
+                raise RuntimeError("legacy performance wake key was not released")
+            send_key_event(stream, "scroll_lock", True)
+            # Flush any client-side key-down redraw outside the measured
+            # interval, then hold ScrollLock until the post-interval key-up.
+            wait_for_next_perf_report(
+                perf_count() + 1, "legacy performance wake arming"
+            )
+            legacy_wake_armed = True
+        else:
+            # Start every current-guest workload on a clean report boundary.
+            wait_for_next_perf_report(
+                perf_count() + 1, "performance workload boundary"
+            )
+        return perf_count()
+
+    def move_pointer_to(
+        target_x: int, target_y: int, step_delay_s: float = 0.02
+    ) -> bool:
+        nonlocal pointer_x, pointer_y
+        target_x = max(0, min(screen_width - 1, target_x))
+        target_y = max(0, min(screen_height - 1, target_y))
+        delta_x = target_x - pointer_x
+        delta_y = target_y - pointer_y
+        moved = delta_x != 0 or delta_y != 0
+        while delta_x != 0 or delta_y != 0:
+            step_x = max(-127, min(127, delta_x))
+            step_y = max(-127, min(127, delta_y))
+            qmp_command(
+                stream,
+                "input-send-event",
+                {"events": [
+                    {"type": "rel", "data": {"axis": "x", "value": step_x}},
+                    {"type": "rel", "data": {"axis": "y", "value": step_y}},
+                ]},
+            )
+            delta_x -= step_x
+            delta_y -= step_y
+            if step_delay_s > 0:
+                time.sleep(step_delay_s)
+        pointer_x, pointer_y = target_x, target_y
+        return moved
+
+    def switch_to_terminal() -> None:
+        marker = "SHINU_DESK03_TERMINAL_FOCUS_OK"
+        previous = log_path.read_text(errors="replace").count(marker)
+        press_keys(stream, ["alt", "tab"])
+        wait_for_occurrences(
+            log_path, marker, previous + 1, timeout
+        )
+
+    next_qmp_command_id = 1
+
+    def move_pointer_to_async(
+        target_x: int, target_y: int, pending_ids: list[int]
+    ) -> None:
+        nonlocal pointer_x, pointer_y, next_qmp_command_id
+        target_x = max(0, min(screen_width - 1, target_x))
+        target_y = max(0, min(screen_height - 1, target_y))
+        delta_x = target_x - pointer_x
+        delta_y = target_y - pointer_y
+        while delta_x != 0 or delta_y != 0:
+            step_x = max(-127, min(127, delta_x))
+            step_y = max(-127, min(127, delta_y))
+            command_id = next_qmp_command_id
+            next_qmp_command_id += 1
+            qmp_send_command_async(
+                stream,
+                "input-send-event",
+                {"events": [
+                    {"type": "rel", "data": {"axis": "x", "value": step_x}},
+                    {"type": "rel", "data": {"axis": "y", "value": step_y}},
+                ]},
+                command_id,
+            )
+            pending_ids.append(command_id)
+            pointer_x += step_x
+            pointer_y += step_y
+            delta_x -= step_x
+            delta_y -= step_y
+
+    def button(name: str, down: bool) -> None:
+        qmp_command(
+            stream,
+            "input-send-event",
+            {"events": [{"type": "btn", "data": {"down": down, "button": name}}]},
+        )
+
+    drag_start_index = 0
+
+    def drag_path(
+        start_x: int,
+        start_y: int,
+        waypoints: list[tuple[int, int]],
+        expect_window_move: bool = True,
+        begin_workload_at_start: bool = False,
+    ) -> tuple[float, int | None]:
+        nonlocal drag_start_index
+        steps_sent = 0
+        if not move_pointer_to(start_x, start_y, step_delay_s=0):
+            # A no-op move sends no pointer-position event. Nudge one pixel and
+            # return so the guest sees a fresh position before the button press.
+            refresh_x = start_x + 1 if start_x + 1 < screen_width else start_x - 1
+            move_pointer_to(refresh_x, start_y, step_delay_s=0)
+            move_pointer_to(start_x, start_y, step_delay_s=0)
+        # QMP acknowledging the relative-motion command does not prove that the
+        # guest PS/2 path has delivered it. Confirm the software cursor is at the
+        # requested grab point before pressing, otherwise a drag can silently
+        # become a click and leave the next workload waiting for a frame.
+        drag_start_index += 1
+        drag_start_screen = log_path.with_name(
+            f"{artifact_prefix}-drag-start-{drag_start_index}.ppm"
+        )
+        wait_for_screen_pixel(
+            stream, drag_start_screen, start_x, start_y, (255, 255, 255),
+            min(timeout, 5.0),
+        )
+        button("left", True)
+        # Wait for pointer capture before synchronizing the measured workload.
+        time.sleep(0.1)
+        before_count = begin_workload() if begin_workload_at_start else None
+        # Both the counter snapshot and timer start after pointer positioning,
+        # screenshot verification, and the button-capture warmup.
+        drag_started = time.monotonic()
+        current_x, current_y = start_x, start_y
+        pending_ids: list[int] = []
+        drag_move_marker = "SHINU_DESK03_WINDOW_DRAG_MOVED "
+        drag_move_count = log_path.read_text(errors="replace").count(drag_move_marker)
+        first_motion_sent = False
+        for end_x, end_y in waypoints:
+            delta_x = end_x - current_x
+            delta_y = end_y - current_y
+            distance = max(abs(delta_x), abs(delta_y))
+            if distance == 0:
+                continue
+            steps = max(6, min(24, (distance + 31) // 32))
+            for step in range(1, steps + 1):
+                target_x = current_x + delta_x * step // steps
+                target_y = current_y + delta_y * step // steps
+                move_pointer_to_async(target_x, target_y, pending_ids)
+                steps_sent += 1
+                if not first_motion_sent:
+                    # QMP acceptance is not guest input acknowledgement. For
+                    # window moves, wait until the compositor applies the first
+                    # step before queueing the rest of the path. Resize gestures
+                    # have their own post-release composed acknowledgement.
+                    qmp_wait_for_responses(stream, pending_ids)
+                    pending_ids.clear()
+                    if expect_window_move:
+                        if baseline_compat:
+                            first_move_screen = log_path.with_name(
+                                f"{artifact_prefix}-drag-first-{drag_start_index}.ppm"
+                            )
+                            wait_for_screen_pixel(
+                                stream,
+                                first_move_screen,
+                                target_x + 240,
+                                target_y + 4,
+                                (230, 181, 102),
+                                min(timeout, 5.0),
+                            )
+                        else:
+                            wait_for_occurrences(
+                                log_path,
+                                drag_move_marker,
+                                drag_move_count + 1,
+                                min(timeout, 5.0),
+                            )
+                            drag_move_count += 1
+                    first_motion_sent = True
+                # Drive above the 60 FPS acceptance target so host-side QMP
+                # scheduling does not cap the measured guest throughput.
+                time.sleep(1 / 75)
+            current_x, current_y = end_x, end_y
+        qmp_wait_for_responses(stream, pending_ids)
+        if first_motion_sent and expect_window_move:
+            expected_left = demo_left + current_x - start_x
+            expected_top = demo_top + current_y - start_y
+            if baseline_compat:
+                final_move_screen = log_path.with_name(
+                    f"{artifact_prefix}-drag-final-{drag_start_index}.ppm"
+                )
+                wait_for_screen_pixel(
+                    stream,
+                    final_move_screen,
+                    expected_left + 340,
+                    expected_top + 10,
+                    (230, 181, 102),
+                    min(timeout, 5.0),
+                )
+            else:
+                final_drag_marker = (
+                    f"{drag_move_marker}X={expected_left} Y={expected_top}"
+                )
+                wait_for_occurrences(
+                    log_path, final_drag_marker, 1, min(timeout, 5.0)
+                )
+        drag_elapsed_seconds = time.monotonic() - drag_started
+        button("left", False)
+        time.sleep(0.05)
+        print(
+            f"DESK03_HOST_DRAG waypoints={len(waypoints)} steps={steps_sent} "
+            f"host_elapsed_ms={drag_elapsed_seconds * 1000:.1f}"
+        )
+        return drag_elapsed_seconds, before_count
+
+    def drag(
+        start_x: int,
+        start_y: int,
+        end_x: int,
+        end_y: int,
+        expect_window_move: bool = True,
+    ) -> None:
+        drag_path(
+            start_x, start_y, [(end_x, end_y)],
+            expect_window_move=expect_window_move,
+        )
+
+    def record_workload(
+        label: str, before_count: int, active_duration_s: float | None = None
+    ) -> None:
+        nonlocal legacy_wake_armed, last_report_host_time, last_terminal_report_count
+        # A report can arrive while a workload is still running. Re-anchor the
+        # host-side interval deadline at workload completion so a legacy key-up
+        # wake is never sent before the guest's next report interval is due.
+        workload_end_count = perf_count()
+        last_report_host_time = time.monotonic()
+        if baseline_compat:
+            if not legacy_wake_armed:
+                raise RuntimeError(f"{label}: legacy performance wake key was not armed")
+            wait_for_next_perf_report(
+                workload_end_count + 1, label, release_legacy_wake=True
+            )
+            legacy_wake_armed = False
+        else:
+            wait_for_next_perf_report(workload_end_count + 1, label)
+        current_log = log_path.read_text(errors="replace")
+        report_chunks = current_log.split("SHINU_PERF ")[1:]
+        new_report_chunks = report_chunks[before_count:]
+        if not new_report_chunks:
+            raise RuntimeError(f"no SHINU_PERF sample was captured for {label}")
+        legacy_metrics = "render_ms=" in new_report_chunks[-1]
+        if not legacy_metrics:
+            complete_report_count = perf_count()
+            wait_for_occurrences(
+                log_path, "SHINU_PERF_LATENCY", complete_report_count,
+                min(timeout, 5.0),
+            )
+            if not baseline_compat:
+                wait_for_occurrences(
+                    log_path, "SHINU_PERF_PRESENTATION", complete_report_count,
+                    min(timeout, 5.0),
+                )
+                wait_for_occurrences(
+                    log_path, "SHINU_PERF_KERNEL", complete_report_count,
+                    min(timeout, 5.0),
+                )
+            current_log = log_path.read_text(errors="replace")
+            report_chunks = current_log.split("SHINU_PERF ")[1:]
+            new_report_chunks = report_chunks[before_count:]
+        parsed = [parse_perf_report_chunk(chunk) for chunk in new_report_chunks]
+        terminal_reports = parse_terminal_perf_reports(current_log)
+        new_terminal_reports = terminal_reports[last_terminal_report_count:]
+        last_terminal_report_count = len(terminal_reports)
+        terminal_parsed = new_terminal_reports
+        if label != "01-idle":
+            # Ignore a trailing boundary interval with no rendered frames;
+            # it may contain only the no-damage wake used to close the sample.
+            while parsed and int(parsed[-1].get("frames", "0")) == 0:
+                parsed.pop()
+                new_report_chunks.pop()
+        if not parsed:
+            raise RuntimeError(f"{label}: no active SHINU_PERF sample was captured")
+        new_lines = ["SHINU_PERF " + chunk for chunk in new_report_chunks]
+        latest = parse_perf_report_chunk(new_report_chunks[-1])
+        clock_resolution_us = int(latest.get(
+            "clock_resolution_us", "1000" if legacy_metrics else "999999"
+        ))
+        if not legacy_metrics and "SHINU_PERF_CLOCK_READY" not in current_log:
+            raise RuntimeError(f"kernel did not expose a high-resolution performance counter during {label}")
+        if not legacy_metrics and clock_resolution_us > 1_000:
+            raise RuntimeError(f"high-resolution clock unavailable during {label}: {latest}")
+        kernel_perf_available = int(latest.get("available", "0"))
+        if not baseline_compat and not legacy_metrics and kernel_perf_available != 1:
+            raise RuntimeError(f"kernel display-path counters unavailable during {label}: {latest}")
+        if any(int(item.get("present_errors", "0")) != 0 for item in parsed):
+            raise RuntimeError(f"display presentation failed during {label}: {parsed}")
+
+        def total(key: str, legacy_key: str | None = None, multiplier: int = 1) -> int:
+            return sum_perf_counter(parsed, key, legacy_key, multiplier)
+
+        aggregate = {
+            "compositor_work_counters_available": int(
+                has_compositor_work_counters(parsed)
+            ),
+            "frames": total("frames"),
+            "render_calls": total("render_calls"),
+            "no_damage": total("no_damage"),
+            "present_calls": total("present_calls"),
+            "present_errors": total("present_errors"),
+            "damage_regions": total("regions"),
+            "damage_pixels": total("pixels", "damage_pixels"),
+            "damage_input_pixels_known": total("input_pixels_known"),
+            "damage_plan_tiles": total("planner_tiles"),
+            "damage_plan_skipped_tiles": total("planner_skipped_tiles"),
+            "damage_plan_full_tile": total("planner_full_tile"),
+            "damage_plan_regions": total("planner_regions"),
+            "damage_plan_us": total("planner_us"),
+            "damage_plan_min_call_us": min(
+                (
+                    int(sample.get("planner_min_us", "0"))
+                    for sample in parsed
+                    if int(sample.get("planner_tiles", "0")) > 0
+                ),
+                default=0,
+            ),
+            "damage_plan_max_call_us": max(
+                (int(sample.get("planner_max_us", "0")) for sample in parsed),
+                default=0,
+            ),
+            "present_bytes": total("present_bytes"),
+            "ipc": total("ipc"),
+            "ipc_render_counters_available": int(
+                any(
+                    "ipc_render_requests" in sample and "ipc_render_batches" in sample
+                    for sample in parsed
+                )
+            ),
+            "ipc_render_requests": total("ipc_render_requests"),
+            "ipc_render_batches": total("ipc_render_batches"),
+            "input": max(
+                0, total("input") - (2 if baseline_compat else 0)
+            ),
+            "synthetic_wake_input_events_excluded": (
+                2 if baseline_compat else 0
+            ),
+            "interval_ms": total("interval_ms"),
+            "wait_us": total("wait_us", "wait_ms", 1_000),
+            "active_us": total("active_us", "active_ms", 1_000),
+            "loops": total("loops"),
+            "input_to_present_samples": total("input_to_present_samples"),
+            "pointer_motion_coalesced": total("pointer_motion_coalesced"),
+            "render_us": total("render_us", "render_ms", 1_000),
+            "compose_us": total("compose_us", "compose_ms", 1_000),
+            "compositor_us": total("compositor_us"),
+            "cursor_us": total("cursor_us"),
+            "compositor_windows_examined": total("windows_examined"),
+            "compositor_damage_candidates": total("damage_candidates"),
+            "compositor_occluded_candidates": total("occluded_candidates"),
+            "compositor_visible_fragments_tested": total("visible_fragments_tested"),
+            "compositor_client_copied_pixels": total("copied_pixels"),
+            "compositor_text_glyphs": total("text_glyphs"),
+            "compositor_text_pixels": total("text_pixels"),
+            "compositor_text_us": total("text_render_us"),
+            "compositor_text_calls": total("text_render_calls"),
+            "bulk_copy_ops": total("bulk_copy_ops"),
+            "bulk_copy_pixels": total("bulk_copy_pixels"),
+            "bulk_fill_ops": total("bulk_fill_ops"),
+            "bulk_fill_pixels": total("bulk_fill_pixels"),
+            "line_ops": total("line_ops"),
+            "line_pixels": total("line_pixels"),
+            "present_us": total("present_us", "present_ms", 1_000),
+            "damage_us": total("damage_us"),
+            "damage_input_regions": total("input_regions"),
+            "damage_overflows": total("overflow_fallbacks"),
+            "plan_us": total("plan_us"),
+            "plan_rebuild_us": total("plan_rebuild_us"),
+            "plan_rebuilds": total("plan_rebuilds"),
+            "kernel_validation_us": total("validation_us"),
+            "kernel_surface_copy_us": total("surface_copy_us"),
+            "kernel_composition_us": total("composition_us"),
+            "kernel_scanout_write_us": total("scanout_write_us"),
+            "kernel_perf_available": kernel_perf_available,
+            "terminal_perf_samples": len(terminal_parsed),
+            "terminal_interval_ms": sum_perf_counter(terminal_parsed, "interval_ms"),
+            "terminal_render_calls": sum_perf_counter(terminal_parsed, "render_calls"),
+            "terminal_render_us": sum_perf_counter(terminal_parsed, "render_us"),
+            "terminal_text_glyphs": sum_perf_counter(terminal_parsed, "text_glyphs"),
+            "terminal_text_pixels": sum_perf_counter(terminal_parsed, "text_pixels"),
+            "terminal_text_render_us": sum_perf_counter(terminal_parsed, "text_render_us"),
+            "terminal_text_render_calls": sum_perf_counter(terminal_parsed, "text_render_calls"),
+        }
+        for metric, prefix in (
+            ("frame_interval", "fi"),
+            ("render_duration", "rd"),
+            ("input_to_present", "il"),
+        ):
+            histogram = aggregate_perf_histogram(parsed, prefix)
+            for field, value in histogram.items():
+                aggregate[f"{metric}_{field}"] = value
+
+        # Client buffers use four-byte XRGB8888 pixels; this is transferred
+        # byte volume derived from the exact clipped pixel-copy count.
+        aggregate["average_compositor_text_glyphs_per_frame"] = (
+            round(aggregate["compositor_text_glyphs"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_compositor_text_render_calls_per_frame"] = (
+            round(aggregate["compositor_text_calls"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_compositor_text_render_us_per_call"] = (
+            round(aggregate["compositor_text_us"] / aggregate["compositor_text_calls"], 2)
+            if aggregate["compositor_text_calls"] else 0.0
+        )
+        aggregate["average_compositor_text_render_us_per_frame"] = (
+            round(aggregate["compositor_text_us"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_terminal_text_render_calls_per_render"] = (
+            round(aggregate["terminal_text_render_calls"] / aggregate["terminal_render_calls"], 2)
+            if aggregate["terminal_render_calls"] else 0.0
+        )
+        aggregate["average_terminal_text_render_us_per_call"] = (
+            round(aggregate["terminal_text_render_us"] / aggregate["terminal_text_render_calls"], 2)
+            if aggregate["terminal_text_render_calls"] else 0.0
+        )
+        aggregate["average_terminal_text_render_us_per_render"] = (
+            round(aggregate["terminal_text_render_us"] / aggregate["terminal_render_calls"], 2)
+            if aggregate["terminal_render_calls"] else 0.0
+        )
+        aggregate["average_compositor_text_pixels_per_frame"] = (
+            round(aggregate["compositor_text_pixels"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_terminal_render_us"] = (
+            round(aggregate["terminal_render_us"] / aggregate["terminal_render_calls"], 2)
+            if aggregate["terminal_render_calls"] else 0.0
+        )
+        aggregate["average_terminal_text_glyphs_per_render"] = (
+            round(aggregate["terminal_text_glyphs"] / aggregate["terminal_render_calls"], 2)
+            if aggregate["terminal_render_calls"] else 0.0
+        )
+        aggregate["average_terminal_text_pixels_per_render"] = (
+            round(aggregate["terminal_text_pixels"] / aggregate["terminal_render_calls"], 2)
+            if aggregate["terminal_render_calls"] else 0.0
+        )
+        aggregate["compositor_client_copied_bytes"] = xrgb8888_copy_bytes(
+            aggregate["compositor_client_copied_pixels"]
+        )
+        accounted_elapsed_us = aggregate["wait_us"] + aggregate["active_us"]
+        wall_elapsed_us = aggregate["interval_ms"] * 1_000
+        elapsed_us = wall_elapsed_us or accounted_elapsed_us
+        aggregate["accounted_elapsed_us"] = accounted_elapsed_us
+        aggregate["unaccounted_elapsed_us"] = max(0, elapsed_us - accounted_elapsed_us)
+        aggregate["effective_fps"] = (
+            round(aggregate["frames"] * 1_000_000 / elapsed_us, 3)
+            if elapsed_us else 0.0
+        )
+        if active_duration_s is not None and active_duration_s > 0:
+            aggregate["active_duration_seconds"] = round(active_duration_s, 3)
+            aggregate["active_fps"] = round(
+                aggregate["frames"] / active_duration_s, 3
+            )
+            aggregate["active_input_hz"] = round(
+                aggregate["input"] / active_duration_s, 3
+            )
+        aggregate["active_time_percent"] = (
+            round(aggregate["active_us"] * 100 / elapsed_us, 2)
+            if elapsed_us else 0.0
+        )
+        aggregate["accounted_time_percent"] = (
+            round(accounted_elapsed_us * 100 / elapsed_us, 2)
+            if elapsed_us else 0.0
+        )
+        aggregate["average_render_us"] = (
+            round(aggregate["render_us"] / aggregate["render_calls"], 2)
+            if aggregate["render_calls"] else 0.0
+        )
+        aggregate["average_damage_us_per_render"] = (
+            round(aggregate["damage_us"] / aggregate["render_calls"], 2)
+            if aggregate["render_calls"] else 0.0
+        )
+        aggregate["average_compose_us_per_render"] = (
+            round(aggregate["compose_us"] / aggregate["render_calls"], 2)
+            if aggregate["render_calls"] else 0.0
+        )
+        aggregate["average_compositor_us_per_frame"] = (
+            round(aggregate["compositor_us"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_cursor_us_per_frame"] = (
+            round(aggregate["cursor_us"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_compositor_windows_examined_per_frame"] = (
+            round(aggregate["compositor_windows_examined"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_compositor_damage_candidates_per_frame"] = (
+            round(aggregate["compositor_damage_candidates"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_compositor_occluded_candidates_per_frame"] = (
+            round(aggregate["compositor_occluded_candidates"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_compositor_visible_fragments_tested_per_frame"] = (
+            round(aggregate["compositor_visible_fragments_tested"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_compositor_client_copied_pixels_per_frame"] = (
+            round(aggregate["compositor_client_copied_pixels"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_compositor_client_copied_bytes_per_frame"] = (
+            round(aggregate["compositor_client_copied_bytes"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_bulk_copy_ops_per_frame"] = (
+            round(aggregate["bulk_copy_ops"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_bulk_copy_pixels_per_frame"] = (
+            round(aggregate["bulk_copy_pixels"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_bulk_fill_ops_per_frame"] = (
+            round(aggregate["bulk_fill_ops"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_bulk_fill_pixels_per_frame"] = (
+            round(aggregate["bulk_fill_pixels"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_line_ops_per_frame"] = (
+            round(aggregate["line_ops"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_line_pixels_per_frame"] = (
+            round(aggregate["line_pixels"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_input_regions_per_render"] = (
+            round(aggregate["damage_input_regions"] / aggregate["render_calls"], 2)
+            if aggregate["render_calls"] else 0.0
+        )
+        aggregate["average_output_regions_per_frame"] = (
+            round(aggregate["damage_regions"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_damage_input_pixels_known_per_frame"] = (
+            round(aggregate["damage_input_pixels_known"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_damage_plan_us_per_tile"] = (
+            round(
+                aggregate["damage_plan_us"]
+                / aggregate["damage_plan_tiles"],
+                2,
+            )
+            if aggregate["damage_plan_tiles"] else 0.0
+        )
+        aggregate["average_damage_pixels_per_frame"] = (
+            round(aggregate["damage_pixels"] / aggregate["frames"], 2)
+            if aggregate["frames"] else 0.0
+        )
+        aggregate["average_plan_us"] = (
+            round(aggregate["plan_us"] / aggregate["render_calls"], 2)
+            if aggregate["render_calls"] else 0.0
+        )
+        aggregate["average_plan_rebuild_us"] = (
+            round(aggregate["plan_rebuild_us"] / aggregate["plan_rebuilds"], 2)
+            if aggregate["plan_rebuilds"] else 0.0
+        )
+        aggregate["average_present_us"] = (
+            round(aggregate["present_us"] / aggregate["present_calls"], 2)
+            if aggregate["present_calls"] else 0.0
+        )
+        aggregate["average_present_bytes"] = (
+            round(aggregate["present_bytes"] / aggregate["present_calls"], 2)
+            if aggregate["present_calls"] else 0.0
+        )
+        screenshot = log_path.with_name(f"{artifact_prefix}-{label}.ppm")
+        capture_screen(stream, screenshot)
+        samples.append({
+            "workload": label,
+            "screenshot": screenshot.name,
+            "instrumentation_version": (
+                "legacy-ms"
+                if legacy_metrics
+                else (
+                    "high-resolution-kernel-split"
+                    if kernel_perf_available
+                    else "high-resolution"
+                )
+            ),
+            "clock_resolution_us": clock_resolution_us,
+            "presentation_scope": (
+                "legacy synchronous present counters" if legacy_metrics
+                else latest.get("scope", "sync_syscall_kernel_copy_output")
+            ),
+            "scanout_completion": "not_separately_observable",
+            "samples": new_lines,
+            "aggregate": aggregate,
+            "guest_interval_seconds": round(elapsed_us / 1_000_000, 3),
+            "latest_percentiles": {
+                key: value for key, value in latest.items()
+                if "p50_" in key or "p95_" in key
+            },
+        })
+        last_report_host_time = time.monotonic()
+
+    # Keep the pointer in an empty desktop corner for deterministic
+    # background/cursor checks; no window can receive events at this position.
+    empty_corner_x = min(16, screen_width - 1)
+    empty_corner_y = min(16, screen_height - 1)
+    move_pointer_to(empty_corner_x, empty_corner_y)
+    capture_screen(stream, initial_screen)
+
+    # Discard startup composition and obtain a clean report boundary.
+    # The newer guest also emits a presentation marker; the pinned baseline
+    # exposes only the legacy SHINU_PERF summary.
+    warmup_before = perf_count()
+    wait_for_next_perf_report(warmup_before + 1, "performance warmup")
+    warmup_report_count = perf_count()
+    if not baseline_compat:
+        wait_for_occurrences(
+            log_path, "SHINU_PERF_PRESENTATION", warmup_report_count,
+            min(timeout, 5.0),
+        )
+    last_report_host_time = time.monotonic()
+
+    # 1. A true idle interval. The compatibility wake is a no-render event
+    # for the pinned baseline and remains intercepted by the newer guest.
+    before = begin_workload()
+    record_workload("01-idle", before)
+    idle = samples[-1]["aggregate"]
+    if (
+        idle["frames"]
+        or idle["present_calls"]
+        or idle["render_calls"] != idle["no_damage"]
+        or idle["damage_regions"]
+        or idle["damage_pixels"]
+        or idle["present_bytes"]
+    ):
+        raise RuntimeError(f"idle desktop performed damage or presentation work: {idle}")
+    # Keep a quiet gap between the idle sample and the terminal-update workload.
+    time.sleep(1.1)
+
+    # 2. Small-area terminal updates.
+    before = begin_workload()
+    for index in range(3):
+        type_text(stream, f"echo PERF_SMALL_{index}")
+        press_key(stream, "ret")
+    record_workload("02-terminal-small-updates", before)
+    if samples[-1]["aggregate"]["frames"] == 0:
+        raise RuntimeError("terminal update workload produced no frames")
+
+    # Raise the demo from its exposed client area so its title bar is available.
+    before_focus = log_path.read_text(errors="replace").count("SHINU_DESK03_DEMO_FOCUS_OK")
+    move_pointer_to(min(760, screen_width - 40), screen_height - 20)
+    button("left", True)
+    button("left", False)
+    if baseline_compat:
+        focus_screen = log_path.with_name(f"{artifact_prefix}-demo-raised.ppm")
+        wait_for_screen_pixel(
+            stream, focus_screen, min(700, screen_width - 20), demo_top + 10,
+            (230, 181, 102), min(timeout, 5.0),
+        )
+    else:
+        wait_for_occurrences(
+            log_path, "SHINU_DESK03_DEMO_FOCUS_OK", before_focus + 1, timeout
+        )
+
+    # 3. Continuous movement over both the static desktop and overlapping terminal.
+    initial_demo_left, initial_demo_top = demo_left, demo_top
+    # The initial desktop capture has the terminal in front of the demo.
+    # After the demo is raised and moved away, its old bounds must reveal that
+    # terminal scene. Capturing here would instead include the demo itself
+    # (now focused above the terminal) and make the expected pixels wrong.
+    switch_to_terminal()
+    press_keys(stream, ["alt", "tab"])
+    destinations = [
+        (max(0, screen_width - demo_width - 16), max(0, screen_height - demo_height - title_height - 16)),
+        (16, 24),
+        (max(0, screen_width // 2 - demo_width // 2), max(0, screen_height // 3)),
+        (max(0, screen_width - demo_width - 16), max(0, screen_height // 3)),
+    ]
+    grab_x, grab_y = demo_left + 100, demo_top + 6
+    drag_elapsed_seconds, before = drag_path(
+        grab_x,
+        grab_y,
+        [
+            (destination_left + 100, destination_top + 6)
+            for destination_left, destination_top in destinations
+        ],
+        begin_workload_at_start=True,
+    )
+    demo_left, demo_top = destinations[-1]
+    if before is None:
+        raise RuntimeError("continuous movement workload did not capture its active start")
+    record_workload(
+        "03-continuous-overlap-movement", before,
+        active_duration_s=drag_elapsed_seconds,
+    )
+    if samples[-1]["aggregate"]["frames"] == 0:
+        raise RuntimeError("continuous movement workload produced no frames")
+
+    movement_screen = log_path.with_name(f"{artifact_prefix}-movement-restored.ppm")
+    capture_screen(stream, movement_screen)
+    final_bounds = (
+        demo_left,
+        demo_top,
+        demo_left + demo_width,
+        demo_top + title_height + demo_height,
+    )
+    movement_points = [
+        ("titlebar", initial_demo_left + 8, initial_demo_top + 8),
+        (
+            "client-center",
+            initial_demo_left + demo_width // 2,
+            initial_demo_top + title_height + demo_height // 2,
+        ),
+        (
+            "client-lower-right",
+            initial_demo_left + demo_width - 8,
+            initial_demo_top + title_height + demo_height - 8,
+        ),
+    ]
+    movement_checks = []
+    for label, x, y in movement_points:
+        if not (0 <= x < screen_width and 0 <= y < screen_height):
+            continue
+        if final_bounds[0] <= x < final_bounds[2] and final_bounds[1] <= y < final_bounds[3]:
+            continue
+        expected = screen_pixel(initial_screen, x, y)
+        actual = screen_pixel(movement_screen, x, y)
+        movement_checks.append({
+            "label": label,
+            "x": x,
+            "y": y,
+            "underlay_pixel": expected,
+            "restored_pixel": actual,
+            "passed": actual == expected,
+        })
+    movement_passed = bool(movement_checks) and all(
+        item["passed"] for item in movement_checks
+    )
+    visual_checks.append({
+        "workload": "movement-old-bounds-restoration",
+        "samples": movement_checks,
+        "passed": movement_passed,
+    })
+    if not movement_passed and not baseline_compat:
+        raise RuntimeError(
+            "window movement did not restore its previous bounds: "
+            f"{movement_checks}"
+        )
+
+    # 4. A single long-distance movement across the output.
+    long_old_left, long_old_top = demo_left, demo_top
+    long_underlay = log_path.with_name(f"{artifact_prefix}-long-move-underlay.ppm")
+    switch_to_terminal()
+    capture_screen(stream, long_underlay)
+    press_keys(stream, ["alt", "tab"])
+    long_left = 16 if demo_left > screen_width // 2 else max(0, screen_width - demo_width - 16)
+    long_top = 24
+    drag_elapsed_seconds, before = drag_path(
+        demo_left + 100,
+        demo_top + 6,
+        [(long_left + 100, long_top + 6)],
+        begin_workload_at_start=True,
+    )
+    demo_left, demo_top = long_left, long_top
+    if before is None:
+        raise RuntimeError("long-distance movement workload did not capture its active start")
+    record_workload(
+        "04-long-distance-movement",
+        before,
+        active_duration_s=drag_elapsed_seconds,
+    )
+    long_screen = log_path.with_name(f"{artifact_prefix}-long-move-restored.ppm")
+    capture_screen(stream, long_screen)
+    # The demo starts to the right of the terminal, so its vacated bounds
+    # should reveal the desktop background rather than the pre-move window.
+    long_background_pixel = screen_pixel(long_underlay, 48, 48)
+    long_final_bounds = (
+        demo_left,
+        demo_top,
+        demo_left + demo_width,
+        demo_top + title_height + demo_height,
+    )
+    long_points = [
+        ("titlebar", long_old_left + 8, long_old_top + 8),
+        (
+            "client-center",
+            long_old_left + demo_width // 2,
+            long_old_top + title_height + demo_height // 2,
+        ),
+        (
+            "client-lower-right",
+            long_old_left + demo_width - 8,
+            long_old_top + title_height + demo_height - 8,
+        ),
+    ]
+    long_checks = []
+    for label, x, y in long_points:
+        if not (0 <= x < screen_width and 0 <= y < screen_height):
+            continue
+        if (
+            long_final_bounds[0] <= x < long_final_bounds[2]
+            and long_final_bounds[1] <= y < long_final_bounds[3]
+        ):
+            continue
+        expected = long_background_pixel
+        actual = screen_pixel(long_screen, x, y)
+        long_checks.append({
+            "label": label,
+            "x": x,
+            "y": y,
+            "background_pixel": expected,
+            "restored_pixel": actual,
+            "passed": actual == expected,
+        })
+    long_passed = bool(long_checks) and all(
+        item["passed"] for item in long_checks
+    )
+    visual_checks.append({
+        "workload": "long-distance-movement-old-bounds-restoration",
+        "samples": long_checks,
+        "passed": long_passed,
+    })
+    if not long_passed and not baseline_compat:
+        raise RuntimeError(
+            "long-distance movement did not restore its previous bounds: "
+            f"{long_checks}"
+        )
+
+    # 5. Shrink the window while its content changes, then verify the
+    # newly exposed right/bottom strips match the scene underneath it.
+    resize_underlay = log_path.with_name(f"{artifact_prefix}-resize-underlay.ppm")
+    switch_to_terminal()
+    capture_screen(stream, resize_underlay)
+    press_keys(stream, ["alt", "tab"])
+    resize_start_x = min(screen_width - 4, demo_left + demo_width - 10)
+    resize_start_y = min(screen_height - 4, demo_top + title_height + demo_height - 10)
+    resize_end_x = max(demo_left + 96, resize_start_x - 48)
+    resize_end_y = max(demo_top + title_height + 64, resize_start_y - 32)
+    resize_dx = resize_start_x - resize_end_x
+    resize_dy = resize_start_y - resize_end_y
+    before = begin_workload()
+    demo_key_marker = "SHINU_DESK03_DEMO_KEY_RECEIVED"
+    demo_key_count = log_path.read_text(errors="replace").count(demo_key_marker)
+    if baseline_compat:
+        # The old demo draws its input counter near the bottom of its original
+        # 200-pixel client surface. Send the key before shrinking that surface,
+        # then verify the counter pixels changed before the resize begins.
+        demo_key_before = log_path.with_name(f"{artifact_prefix}-demo-key-before.ppm")
+        demo_key_after = log_path.with_name(f"{artifact_prefix}-demo-key-after.ppm")
+        capture_screen(stream, demo_key_before)
+        press_key(stream, "a")
+        wait_for_screen_region_change(
+            stream, demo_key_after, demo_key_before,
+            demo_left + 170, demo_top + title_height + 178, 60, 20,
+            min(timeout, 5.0),
+        )
+    else:
+        press_key(stream, "a")
+        wait_for_occurrences(
+            log_path, demo_key_marker, demo_key_count + 1, min(timeout, 5.0)
+        )
+    before_resize = log_path.read_text(errors="replace").count("SHINU_DESK03_RESIZE_COMPOSED")
+    drag(
+        resize_start_x, resize_start_y, resize_end_x, resize_end_y,
+        expect_window_move=False,
+    )
+    wait_for_occurrences(
+        log_path, "SHINU_DESK03_RESIZE_COMPOSED", before_resize + 1, timeout
+    )
+    record_workload("05-resize-changing-content", before)
+
+    resize_screen = log_path.with_name(f"{artifact_prefix}-resize-restored.ppm")
+    capture_screen(stream, resize_screen)
+    # The pre-resize screenshot contains the window being shrunk. It is a
+    # valid expected underlay only where another window (the terminal) covers
+    # the exposed strip; elsewhere the correct scene is the desktop background.
+    desktop_background = screen_pixel(initial_screen, screen_width - 8, 8)
+    terminal_outer_bounds = (80, 72, 880, 574)
+    resize_points = []
+    if resize_dx > 0:
+        exposed_x = demo_left + demo_width - resize_dx // 2
+        resize_points.extend([
+            ("right-titlebar-exposed-strip", exposed_x, demo_top + 8),
+            (
+                "right-client-exposed-strip",
+                exposed_x,
+                demo_top + title_height + demo_height // 2,
+            ),
+        ])
+    if resize_dy > 0:
+        resize_points.append((
+            "bottom-exposed-strip",
+            demo_left + demo_width // 2,
+            demo_top + title_height + demo_height - resize_dy // 2,
+        ))
+    resize_checks = []
+    for label, x, y in resize_points:
+        if not (0 <= x < screen_width and 0 <= y < screen_height):
+            continue
+        terminal_covers_point = (
+            terminal_outer_bounds[0] <= x < terminal_outer_bounds[2]
+            and terminal_outer_bounds[1] <= y < terminal_outer_bounds[3]
+        )
+        expected = (
+            screen_pixel(resize_underlay, x, y)
+            if terminal_covers_point
+            else desktop_background
+        )
+        actual = screen_pixel(resize_screen, x, y)
+        resize_checks.append({
+            "label": label,
+            "x": x,
+            "y": y,
+            "underlay_pixel": expected,
+            "restored_pixel": actual,
+            "passed": actual == expected,
+        })
+    resize_passed = bool(resize_checks) and all(
+        item["passed"] for item in resize_checks
+    )
+    visual_checks.append({
+        "workload": "resize-exposed-region-restoration",
+        "samples": resize_checks,
+        "passed": resize_passed,
+    })
+    if not resize_passed and not baseline_compat:
+        raise RuntimeError(
+            "resizing did not restore newly exposed regions: "
+            f"{resize_checks}"
+        )
+
+    # Restore the original size so the following workloads use the same
+    # window geometry as the movement and close checks.
+    before_expand = begin_workload()
+    before_resize = log_path.read_text(errors="replace").count("SHINU_DESK03_RESIZE_COMPOSED")
+    # The resize endpoint is the new window's exclusive right/bottom
+    # edge. Start the reverse drag eight pixels inside the resize handle;
+    # clicking the edge itself falls through hit-testing to the window below.
+    drag(
+        resize_end_x - 8, resize_end_y - 8, resize_start_x, resize_start_y,
+        expect_window_move=False,
+    )
+    wait_for_occurrences(
+        log_path, "SHINU_DESK03_RESIZE_COMPOSED", before_resize + 1, timeout
+    )
+    reverse_resize_screen = log_path.with_name(
+        f"{artifact_prefix}-resize-reverse-restored.ppm"
+    )
+    capture_screen(stream, reverse_resize_screen)
+    # The demo redraws its new client surface from a known opaque background.
+    # Check pixels near both far edges of the restored size, outside its text
+    # and decoration, so stale pixels from the smaller/larger surface cannot
+    # pass merely because the resize acknowledgement was received.
+    reverse_resize_checks = []
+    for label, x, y in [
+        (
+            "restored-client-upper-right",
+            demo_left + demo_width - 8,
+            demo_top + title_height + 8,
+        ),
+        (
+            "restored-client-lower-left",
+            demo_left + 8,
+            demo_top + title_height + demo_height - 8,
+        ),
+    ]:
+        actual = screen_pixel(reverse_resize_screen, x, y)
+        reverse_resize_checks.append({
+            "label": label,
+            "x": x,
+            "y": y,
+            "expected": (16, 17, 19),
+            "actual": actual,
+            "passed": actual == (16, 17, 19),
+        })
+    reverse_resize_passed = all(
+        item["passed"] for item in reverse_resize_checks
+    )
+    visual_checks.append({
+        "workload": "resize-reverse-restoration",
+        "samples": reverse_resize_checks,
+        "passed": reverse_resize_passed,
+    })
+    if not reverse_resize_passed and not baseline_compat:
+        raise RuntimeError(
+            "reverse resize did not restore the demo client surface: "
+            f"{reverse_resize_checks}"
+        )
+    record_workload("09-resize-restore-original-size", before_expand)
+
+    # 8. Interleave updates from both clients while both remain alive.
+    before = begin_workload()
+    press_keys(stream, ["alt", "tab"])
+    type_text(stream, "echo PERF_CONCURRENT_TERMINAL_A")
+    press_key(stream, "ret")
+    press_keys(stream, ["alt", "tab"])
+    press_key(stream, "a")
+    press_key(stream, "b")
+    press_keys(stream, ["alt", "tab"])
+    type_text(stream, "echo PERF_CONCURRENT_TERMINAL_B")
+    press_key(stream, "ret")
+    press_keys(stream, ["alt", "tab"])
+    record_workload("08-concurrent-client-updates", before)
+
+    # 6. Close the upper demo and compare its titlebar, borders, and client
+    # area against the terminal-only framebuffer captured before closing it.
+    before_pointer_move = perf_count()
+    pointer_moved = move_pointer_to(8, 8)
+    if pointer_moved:
+        wait_for_next_perf_report(
+            before_pointer_move + 1, "cursor reposition before close"
+        )
+    # Focus changes are input-state transitions, not guaranteed scene damage.
+    # Wait for the terminal's focus acknowledgement rather than requiring an
+    # unrelated compositor performance report when the focus decoration is
+    # visually unchanged.
+    switch_to_terminal()
+    underlay_screen = log_path.with_name(f"{artifact_prefix}-terminal-underlay.ppm")
+    capture_screen(stream, underlay_screen)
+    close_points = [
+        ("titlebar", demo_left + 8, demo_top + 8),
+        ("left-border", demo_left + 1, demo_top + title_height + demo_height // 2),
+        (
+            "client-center",
+            demo_left + demo_width // 2,
+            demo_top + title_height + demo_height // 2,
+        ),
+        (
+            "right-border",
+            demo_left + demo_width - 1,
+            demo_top + title_height + demo_height // 2,
+        ),
+        (
+            "client-lower-right",
+            demo_left + demo_width - 8,
+            demo_top + title_height + demo_height - 8,
+        ),
+    ]
+    # Complete the focus transition before opening the measured interval.
+    # Otherwise the demo's focus redraw can be counted as part of close latency,
+    # making this workload depend on how quickly QMP delivers the next key chord.
+    demo_focus_count = log_path.read_text(errors="replace").count(
+        "SHINU_DESK03_DEMO_FOCUS_OK"
+    )
+    press_keys(stream, ["alt", "tab"])
+    wait_for_occurrences(
+        log_path, "SHINU_DESK03_DEMO_FOCUS_OK", demo_focus_count + 1, timeout
+    )
+    before = begin_workload()
+    before_exit = log_path.read_text(errors="replace").count("SHINU_DESK03_CLIENT_EXITED")
+    press_keys(stream, ["alt", "f4"])
+    wait_for_occurrences(log_path, "SHINU_DESK03_CLIENT_EXITED", before_exit + 1, timeout)
+    record_workload("06-close-and-underlay-restoration", before)
+    closed_screen = log_path.with_name(f"{artifact_prefix}-upper-closed.ppm")
+    capture_screen(stream, closed_screen)
+    close_checks = []
+    for label, x, y in close_points:
+        if not (0 <= x < screen_width and 0 <= y < screen_height):
+            continue
+        terminal_covers_point = (
+            terminal_outer_bounds[0] <= x < terminal_outer_bounds[2]
+            and terminal_outer_bounds[1] <= y < terminal_outer_bounds[3]
+        )
+        expected = (
+            screen_pixel(underlay_screen, x, y)
+            if terminal_covers_point
+            else desktop_background
+        )
+        actual = screen_pixel(closed_screen, x, y)
+        close_checks.append({
+            "label": label,
+            "x": x,
+            "y": y,
+            "underlay_pixel": expected,
+            "restored_pixel": actual,
+            "passed": actual == expected,
+        })
+    visual_check = {
+        "workload": "close-and-underlay-restoration",
+        "samples": close_checks,
+        "passed": bool(close_checks) and all(item["passed"] for item in close_checks),
+    }
+    visual_checks.append(visual_check)
+    if not visual_check["passed"] and not baseline_compat:
+        raise RuntimeError(
+            "closing upper client did not restore terminal underlay: "
+            f"{close_checks}"
+        )
+
+    # 7. Rapid cursor traversal across window and desktop boundaries. The
+    # final cursor returns to its starting point; every prior cursor footprint
+    # must match the same scene without a stale cursor image.
+    cursor_underlay = log_path.with_name(f"{artifact_prefix}-cursor-underlay.ppm")
+    capture_screen(stream, cursor_underlay)
+    cursor_targets = [
+        (8, 8), (screen_width - 8, 8), (screen_width - 8, screen_height - 8),
+        (8, screen_height - 8), (screen_width // 2, screen_height // 2),
+        (100, 120), (screen_width - 24, screen_height // 2),
+        (screen_width // 3, screen_height - 24), (8, 8),
+    ]
+    before = begin_workload()
+    for target_x, target_y in cursor_targets:
+        move_pointer_to(target_x, target_y)
+    record_workload("07-rapid-pointer-and-cursor-overlap", before)
+    cursor_screen = log_path.with_name(f"{artifact_prefix}-cursor-restored.ppm")
+    capture_screen(stream, cursor_screen)
+    cursor_checks = []
+    for index, (target_x, target_y) in enumerate(cursor_targets[1:-1], start=1):
+        sample_x = target_x + 1
+        sample_y = target_y + 2
+        if not (0 <= sample_x < screen_width and 0 <= sample_y < screen_height):
+            continue
+        expected = screen_pixel(cursor_underlay, sample_x, sample_y)
+        actual = screen_pixel(cursor_screen, sample_x, sample_y)
+        cursor_checks.append({
+            "position_index": index,
+            "x": sample_x,
+            "y": sample_y,
+            "underlay_pixel": expected,
+            "restored_pixel": actual,
+            "passed": actual == expected,
+        })
+    cursor_passed = bool(cursor_checks) and all(
+        item["passed"] for item in cursor_checks
+    )
+    visual_checks.append({
+        "workload": "cursor-old-bounds-restoration",
+        "samples": cursor_checks,
+        "passed": cursor_passed,
+    })
+    if not cursor_passed and not baseline_compat:
+        raise RuntimeError(
+            "cursor movement left stale pixels: "
+            f"{cursor_checks}"
+        )
+
+    samples.sort(key=lambda item: int(item["workload"].split("-", 1)[0]))
+    qemu_version = subprocess.check_output(
+        ["qemu-system-x86_64", "--version"], text=True
+    ).splitlines()[0]
+    repository = Path(__file__).resolve().parents[1]
+    if harness_commit is None:
+        harness_commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=repository, text=True
+        ).strip()
+    result = {
+        "commit": guest_commit or harness_commit,
+        "harness_commit": harness_commit,
+        "qemu_version": qemu_version,
+        "performance_clock_source": (
+            re.search(r"SHINU_PERF_CLOCK_SOURCE=([A-Z0-9_]+)", log_text).group(1)
+            if re.search(r"SHINU_PERF_CLOCK_SOURCE=([A-Z0-9_]+)", log_text)
+            else "legacy-unknown"
+        ),
+        "qemu_configuration": {
+            "machine": "q35",
+            "cpu_model": cpu_model,
+            "cpus": 4,
+            "guest_ram_mb": 512,
+            "firmware": "OVMF",
+            "display": "headless GOP framebuffer; QMP screendump",
+            "block_device": "VirtIO PCI modern transport",
+            "network_device": "e1000e on PCIe root port rp1",
+            "virtio_mode": "modern (disable-legacy=on)",
+            "boot": "CD-ROM, OVMF UEFI, no reboot/no shutdown",
+            "qemu_arguments": [
+                "-machine q35",
+                f"-cpu {cpu_model}",
+                "-smp 4",
+                "-drive id=blockdisk,file=<DISK_IMAGE>,if=none,format=raw",
+                "-device pcie-root-port,id=rp1,bus=pcie.0,port=0x10,chassis=1,slot=5",
+                "-device pcie-pci-bridge,id=pcie_pci,bus=pcie.0,addr=0x3",
+                "-device pci-bridge,id=pci.1,bus=pcie_pci,chassis_nr=2,addr=0x1",
+                "-device virtio-blk-pci,drive=blockdisk,bus=pci.1,addr=0x0,disable-legacy=on",
+                "-netdev user,id=net-rp1",
+                "-device e1000e,netdev=net-rp1,bus=rp1,addr=0x0",
+                "-m 512M",
+                "-drive if=pflash,format=raw,readonly=on,file=<OVMF_CODE>",
+                "-drive if=pflash,format=raw,file=<OVMF_VARS>",
+                "-cdrom build/shinu-virtio-blk-test.iso",
+                "-boot order=d",
+                "-serial file:<SERIAL_LOG>",
+                "-qmp unix:<QMP_SOCKET>,server=on,wait=off",
+                "-monitor none",
+                "-display none",
+                "-no-reboot",
+                "-no-shutdown",
+            ],
+            "window_count": 2,
+            "initial_windows": [
+                {"client": "terminal", "width": 800, "height": 480},
+                {"client": "demo", "width": 360, "height": 200},
+            ],
+            "input_cadence": "window drag: 75 Hz target (13.33 ms); pointer traversal: 50 Hz target (20 ms); keyboard events via QMP; Insert report wake excluded",
+        },
+        "resolution": {"width": screen_width, "height": screen_height},
+        "visual_checks": visual_checks,
+        "workloads": samples,
+    }
+    result_path = log_path.with_name(f"{artifact_prefix}-results.json")
+    result_path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    print(f"DESK-03-PERF results: {result_path}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--qmp", required=True, type=Path)
@@ -428,6 +1974,15 @@ def main() -> int:
     parser.add_argument("--tlb-timeout-test", action="store_true")
     parser.add_argument("--no-framebuffer", action="store_true")
     parser.add_argument("--smp-only", action="store_true", help="run common Ring-3 startup and focused SMP, cross-CPU input, process-cancellation, and VirtIO checks")
+    parser.add_argument("--desktop-perf", action="store_true", help="run the nine-workload desktop compositor performance suite (requires four CPUs)")
+    parser.add_argument("--guest-commit", help="commit SHA represented by the booted guest image")
+    parser.add_argument("--harness-commit", help="commit SHA of the host-side QEMU test harness")
+    parser.add_argument("--cpu-model", default="qemu64", help="QEMU CPU model used by the desktop benchmark")
+    parser.add_argument(
+        "--baseline-compat", "--allow-baseline-visual-mismatch",
+        dest="baseline_compat", action="store_true",
+        help="enable compatibility with the pinned pre-instrumentation baseline guest",
+    )
     args = parser.parse_args()
 
     deadline = time.monotonic() + args.timeout
@@ -435,7 +1990,10 @@ def main() -> int:
     while time.monotonic() < deadline:
         try:
             connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            connection.settimeout(2.0)
+            # QEMU can be CPU-starved while several TCG guests run in CI.
+            # Keep QMP responsive checks bounded, but do not turn a short host
+            # scheduling pause into a false guest-input failure.
+            connection.settimeout(10.0)
             connection.connect(str(args.qmp))
             break
         except OSError:
@@ -569,13 +2127,27 @@ def main() -> int:
                 ),
                 args.timeout,
             )
+            # The desktop terminal owns the shell's stdout pipe, so serial
+            # output cannot observe its final exit-status/prompt sequence.
+            # Wait for the terminal to acknowledge that it consumed the prompt
+            # before measuring an idle interval.
             type_text(stream, "test 'hello world' 42")
             press_key(stream, "ret")
-            wait_for_log(
-                args.log,
-                ("SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK",),
-                args.timeout,
+            external_command_markers = (
+                "SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK",
             )
+            if not args.baseline_compat:
+                external_command_markers += (
+                    "SHINU_DESK03_EXTERNAL_COMMAND_PROMPT_READY",
+                )
+            wait_for_log(args.log, external_command_markers, args.timeout)
+            if args.desktop_perf:
+                if args.cpus != 4:
+                    raise RuntimeError("--desktop-perf requires --cpus 4")
+                run_desktop_perf_suite(
+                    stream, args.log, args.timeout, args.guest_commit,
+                    args.harness_commit, args.cpu_model, args.baseline_compat,
+                )
             return 0
 
         # Let the shell park in TTY input wait before injecting the first key.
@@ -965,20 +2537,20 @@ def main() -> int:
 
         type_text(stream, "test pipe-producer | missing")
         press_key(stream, "ret")
-        wait_for_log(args.log, ("sh: pipeline spawn failed (errno -2)",), args.timeout)
+        wait_for_serial_occurrences(args.log, "sh: pipeline spawn failed (errno -2)", 1, args.timeout)
         recovered_prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
         type_text(stream, "echo pipeline-recovered")
         press_key(stream, "ret")
         wait_for_log(args.log, ("pipeline-recovered",), args.timeout)
         wait_for_occurrences(args.log, "shinu$ ", recovered_prompt_count + 1, args.timeout)
 
-        pipeline_spawn_failures = args.log.read_text(errors="replace").count(
-            "sh: pipeline spawn failed (errno -2)"
-        )
+        pipeline_spawn_failures = normalize_serial_diagnostics(
+            args.log.read_text(errors="replace")
+        ).count("sh: pipeline spawn failed (errno -2)")
         prompt_count = args.log.read_text(errors="replace").count("shinu$ ")
         type_text(stream, "test pipe-stdin-line | missing")
         press_key(stream, "ret")
-        wait_for_occurrences(
+        wait_for_serial_occurrences(
             args.log,
             "sh: pipeline spawn failed (errno -2)",
             pipeline_spawn_failures + 1,
@@ -2022,11 +3594,46 @@ def main() -> int:
             (28, 30, 34), min(interactive_timeout, 5.0),
         )
         assert_screen_pixel(stacked_screen, 200, 80, (230, 181, 102))
+
+        # Close the raised demo first. The terminal remains underneath; the
+        # exact pixel sampled while the terminal was topmost must be restored
+        # after the demo's old bounds and decorations are invalidated.
+        terminal_underlay = screen_pixel(stacked_screen, 700, 300)
+        demo_focus_count = args.log.read_text(errors="replace").count(
+            "SHINU_DESK03_DEMO_FOCUS_OK"
+        )
+        alt_f4_count = args.log.read_text(errors="replace").count(
+            "SHINU_DESK03_ALT_F4_CLOSE_OK"
+        )
+        client_exit_count = args.log.read_text(errors="replace").count(
+            "SHINU_DESK03_CLIENT_EXITED"
+        )
+        press_keys(stream, ["alt", "tab"])
+        wait_for_occurrences(
+            args.log, "SHINU_DESK03_DEMO_FOCUS_OK", demo_focus_count + 1,
+            interactive_timeout,
+        )
+        press_keys(stream, ["alt", "f4"])
+        wait_for_occurrences(
+            args.log, "SHINU_DESK03_ALT_F4_CLOSE_OK", alt_f4_count + 1,
+            interactive_timeout,
+        )
+        wait_for_occurrences(
+            args.log, "SHINU_DESK03_CLIENT_EXITED", client_exit_count + 1,
+            interactive_timeout,
+        )
+        demo_closed_screen = args.log.with_name("desk03-demo-closed.ppm")
+        capture_screen(stream, demo_closed_screen)
+        restored_terminal_pixel = screen_pixel(demo_closed_screen, 700, 300)
+        if restored_terminal_pixel != terminal_underlay:
+            raise RuntimeError(
+                "closing the upper demo did not restore the terminal pixel: "
+                f"was {terminal_underlay}, now {restored_terminal_pixel}"
+            )
+
         type_text(stream, "exit")
         press_key(stream, "ret")
         wait_for_log(args.log, ("SHINU_DESK03_TERMINAL_EXITED",), interactive_timeout)
-        press_keys(stream, ["alt", "f4"])
-        wait_for_log(args.log, ("SHINU_DESK03_ALT_F4_CLOSE_OK",), interactive_timeout)
         wait_for_log(args.log, ("SHINU_DESK03_SESSION_EXIT_OK",), interactive_timeout)
         wait_for_occurrences(args.log, "shinu$ ", shell_prompt_count + 1, interactive_timeout)
         time.sleep(0.1)

@@ -1,18 +1,25 @@
 from __future__ import annotations
 
 import io
+import json
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from qemu_wait_for_markers import run_until_markers
 from qemu_userland_test import (
     normalize_qmp_key,
+    normalize_serial_diagnostics,
     read_qmp_greeting,
     wait_for_any_log,
     wait_for_new_occurrence,
+    wait_for_serial_occurrences,
+    wake_event_loop,
+    wait_for_perf_interval,
+    wait_for_perf_report,
 )
 
 
@@ -47,6 +54,27 @@ class QemuLogWaitTests(unittest.TestCase):
             path.write_text("TTY_READER_READY\\nTTY_READER_READY\\n")
             result = wait_for_new_occurrence(path, "TTY_READER_READY", 1, 0.1)
             self.assertEqual(result.count("TTY_READER_READY"), 2)
+
+    def test_normalizes_tty_readiness_marker_interleaved_into_shell_error(self) -> None:
+        output = (
+            "sh: pipeline spawn failed (errno -2)\n"
+            "sh: pipeline spawn failed (errno SHINU_TTY_READER_READY "
+            "pid=127 focus=127\n-2)\n"
+        )
+        normalized = normalize_serial_diagnostics(output)
+        self.assertEqual(normalized.count("sh: pipeline spawn failed (errno -2)"), 2)
+
+    def test_waits_for_interleaved_shell_error_after_normalization(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "serial.log"
+            path.write_text(
+                "sh: pipeline spawn failed (errno SHINU_TTY_READER_READY "
+                "pid=127 focus=127\n-2)\n"
+            )
+            result = wait_for_serial_occurrences(
+                path, "sh: pipeline spawn failed (errno -2)", 1, 0.1
+            )
+            self.assertIn("sh: pipeline spawn failed (errno -2)", result)
 
 
 class QemuWaitForMarkersTests(unittest.TestCase):
@@ -88,6 +116,83 @@ class QemuWaitForMarkersTests(unittest.TestCase):
             self.assertLess(time.monotonic() - started, 5)
 
 
+
+
+class QemuQmpWakeTests(unittest.TestCase):
+    class FakeQmpStream:
+        def __init__(self) -> None:
+            self.responses = iter((b'{"return":{}}\n', b'{"return":{}}\n'))
+            self.writes: list[bytes] = []
+
+        def write(self, payload: bytes) -> int:
+            self.writes.append(payload)
+            return len(payload)
+
+        def readline(self) -> bytes:
+            return next(self.responses)
+
+    def test_wakes_event_loop_with_no_render_insert_transition(self) -> None:
+        stream = self.FakeQmpStream()
+        wake_event_loop(stream)
+        self.assertEqual(len(stream.writes), 2)
+        events = [
+            json.loads(payload)["arguments"]["events"][0]
+            for payload in stream.writes
+        ]
+        self.assertEqual(
+            [event["data"]["key"]["data"] for event in events],
+            ["insert", "insert"],
+        )
+        self.assertEqual(
+            [event["data"]["down"] for event in events],
+            [True, False],
+        )
+
+    def test_retries_no_render_wake_until_perf_report_arrives(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "serial.log"
+            log.write_text("")
+            wake_calls = []
+
+            def wake(_stream) -> None:
+                wake_calls.append(None)
+                if len(wake_calls) == 2:
+                    log.write_text(
+                        "SHINU_DESK03_PERF_WAKE\nSHINU_PERF interval_ms=1000\n"
+                    )
+
+            with patch("qemu_userland_test.wake_event_loop", side_effect=wake), patch(
+                "qemu_userland_test.wait_for_perf_interval"
+            ) as wait_interval:
+                report_time = wait_for_perf_report(
+                    log,
+                    1,
+                    "test workload",
+                    time.monotonic() - 2.0,
+                    object(),
+                    2.0,
+                )
+
+            wait_interval.assert_called_once()
+            self.assertEqual(len(wake_calls), 2)
+            self.assertGreater(report_time, 0)
+
+    def test_waits_until_perf_report_deadline_before_waking_guest(self) -> None:
+        with patch("qemu_userland_test.time.monotonic", return_value=10.0), patch(
+            "qemu_userland_test.time.sleep"
+        ) as sleep:
+            wait_for_perf_interval(9.0)
+
+        sleep.assert_called_once()
+        self.assertAlmostEqual(sleep.call_args.args[0], 0.25)
+
+    def test_does_not_sleep_when_perf_report_deadline_has_passed(self) -> None:
+        with patch("qemu_userland_test.time.monotonic", return_value=10.0), patch(
+            "qemu_userland_test.time.sleep"
+        ) as sleep:
+            wait_for_perf_interval(8.0)
+
+        sleep.assert_not_called()
 
 
 class QemuQmpGreetingTests(unittest.TestCase):

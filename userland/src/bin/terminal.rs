@@ -5,6 +5,8 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 use core::slice;
+#[cfg(feature = "qemu-self-test")]
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use shinu_userland::{
     IPC_RECEIVE_NONBLOCK, SHM_RIGHT_READ, WAIT_ANY_CHILD, WAIT_ANY_IPC, WAIT_ANY_PIPE_READ,
@@ -21,11 +23,14 @@ use shinu_userland::{
     shm_unmap, spawn_with_stdio_v2,
     terminal::{
         AnsiParser, EditKey, PasteDecision, PastePreview, Scrollback, TERMINAL_CLIPBOARD_MAX_BYTES,
-        TERMINAL_COLUMNS_MAX, TERMINAL_ROWS_MAX, TerminalAction, TerminalEditor, TerminalScreen,
-        TextSelection,
+        TERMINAL_COLUMNS_MAX, TERMINAL_ROWS_MAX, TerminalAction, TerminalCell, TerminalEditor,
+        TerminalScreen, TextSelection,
     },
     wait, wait_any, write_all,
 };
+
+#[cfg(feature = "qemu-self-test")]
+use shinu_userland::{STDERR, performance_counter_micros, uptime_millis};
 
 const WIDTH: usize = 800;
 const HEIGHT: usize = 480;
@@ -36,6 +41,87 @@ const TOP_MARGIN: i32 = 12;
 // Keep a bounded staging area for two full IPC mailbox windows while a
 // synchronous clipboard/resize handshake temporarily owns the receive path.
 const MAX_DEFERRED_IPC_MESSAGES: usize = 2 * shinu_userland::window_abi::WINDOW_IPC_LIMIT;
+
+#[cfg(feature = "qemu-self-test")]
+static TERMINAL_PERF_LAST_REPORT_MS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "qemu-self-test")]
+static TERMINAL_PERF_RENDER_CALLS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "qemu-self-test")]
+static TERMINAL_PERF_RENDER_US: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "qemu-self-test")]
+static TERMINAL_PERF_TEXT_GLYPHS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "qemu-self-test")]
+static TERMINAL_PERF_TEXT_PIXELS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "qemu-self-test")]
+static TERMINAL_PERF_TEXT_RENDER_US: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "qemu-self-test")]
+static TERMINAL_PERF_TEXT_RENDER_CALLS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(feature = "qemu-self-test")]
+fn append_perf_bytes(output: &mut [u8; 256], length: &mut usize, value: &[u8]) {
+    let count = value.len().min(output.len().saturating_sub(*length));
+    output[*length..*length + count].copy_from_slice(&value[..count]);
+    *length += count;
+}
+
+#[cfg(feature = "qemu-self-test")]
+fn append_perf_u64(output: &mut [u8; 256], length: &mut usize, value: u64) {
+    let mut digits = [0u8; 20];
+    let mut cursor = digits.len();
+    let mut remaining = value;
+    loop {
+        cursor -= 1;
+        digits[cursor] = b'0' + (remaining % 10) as u8;
+        remaining /= 10;
+        if remaining == 0 {
+            break;
+        }
+    }
+    append_perf_bytes(output, length, &digits[cursor..]);
+}
+
+#[cfg(feature = "qemu-self-test")]
+fn report_terminal_perf_if_due() {
+    let now = uptime_millis();
+    let previous = TERMINAL_PERF_LAST_REPORT_MS.load(Ordering::Relaxed);
+    if previous == 0 {
+        TERMINAL_PERF_LAST_REPORT_MS.store(now.max(1), Ordering::Relaxed);
+        return;
+    }
+    let interval_ms = now.saturating_sub(previous);
+    if interval_ms < 1_000
+        || TERMINAL_PERF_LAST_REPORT_MS
+            .compare_exchange(previous, now.max(1), Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+    {
+        return;
+    }
+
+    let render_calls = TERMINAL_PERF_RENDER_CALLS.swap(0, Ordering::Relaxed);
+    let render_us = TERMINAL_PERF_RENDER_US.swap(0, Ordering::Relaxed);
+    let text_glyphs = TERMINAL_PERF_TEXT_GLYPHS.swap(0, Ordering::Relaxed);
+    let text_pixels = TERMINAL_PERF_TEXT_PIXELS.swap(0, Ordering::Relaxed);
+    let text_render_us = TERMINAL_PERF_TEXT_RENDER_US.swap(0, Ordering::Relaxed);
+    let text_render_calls = TERMINAL_PERF_TEXT_RENDER_CALLS.swap(0, Ordering::Relaxed);
+    let mut line = [0u8; 256];
+    let mut length = 0usize;
+    append_perf_bytes(&mut line, &mut length, b"SHINU_PERF_TERMINAL interval_ms=");
+    append_perf_u64(&mut line, &mut length, interval_ms);
+    append_perf_bytes(&mut line, &mut length, b" render_calls=");
+    append_perf_u64(&mut line, &mut length, render_calls);
+    append_perf_bytes(&mut line, &mut length, b" render_us=");
+    append_perf_u64(&mut line, &mut length, render_us);
+    append_perf_bytes(&mut line, &mut length, b" text_glyphs=");
+    append_perf_u64(&mut line, &mut length, text_glyphs);
+    append_perf_bytes(&mut line, &mut length, b" text_pixels=");
+    append_perf_u64(&mut line, &mut length, text_pixels);
+    append_perf_bytes(&mut line, &mut length, b" text_render_us=");
+    append_perf_u64(&mut line, &mut length, text_render_us);
+    append_perf_bytes(&mut line, &mut length, b" text_render_calls=");
+    append_perf_u64(&mut line, &mut length, text_render_calls);
+    append_perf_bytes(&mut line, &mut length, b"\n");
+    let _ = write_all(STDERR, &line[..length]);
+}
 
 #[derive(Clone, Copy)]
 struct DeferredIpcMessage {
@@ -72,6 +158,34 @@ fn contains_streamed_pattern(window: &[u8], previous_length: usize, pattern: &[u
             .any(|(start, candidate)| {
                 start + pattern.len() > previous_length && candidate == pattern
             })
+}
+
+#[cfg(feature = "qemu-self-test")]
+fn contains_streamed_pattern_after(
+    window: &[u8],
+    previous_length: usize,
+    first: &[u8],
+    second: &[u8],
+) -> bool {
+    if first.is_empty() || second.is_empty() {
+        return false;
+    }
+    window
+        .windows(first.len())
+        .enumerate()
+        .any(|(first_start, candidate)| {
+            if first_start + first.len() <= previous_length || candidate != first {
+                return false;
+            }
+            let second_start = first_start + first.len();
+            window[second_start..]
+                .windows(second.len())
+                .enumerate()
+                .any(|(offset, candidate)| {
+                    let start = second_start + offset;
+                    start + second.len() > previous_length && candidate == second
+                })
+        })
 }
 
 struct Window {
@@ -208,6 +322,38 @@ fn color(index: u8, bold: bool) -> u32 {
     if bold { value | 0x0020_2020 } else { value }
 }
 
+fn draw_terminal_row_text(canvas: &mut Canvas, cells: &[TerminalCell], x: i32, y: i32) {
+    let mut start = 0usize;
+    while start < cells.len() {
+        let style = cells[start].style;
+        let text_color = color(style.foreground, style.bold);
+        let mut end = start + 1;
+        while end < cells.len()
+            && cells[end].style.foreground == style.foreground
+            && cells[end].style.bold == style.bold
+        {
+            end += 1;
+        }
+
+        // Terminal rows are bounded to TERMINAL_COLUMNS_MAX cells. Encoding
+        // into this stack buffer avoids allocating a String for every row.
+        let mut encoded = [0u8; TERMINAL_COLUMNS_MAX * 4];
+        let mut length = 0usize;
+        for cell in &cells[start..end] {
+            let character = cell.character.encode_utf8(&mut encoded[length..]);
+            length += character.len();
+        }
+        let text = core::str::from_utf8(&encoded[..length]).unwrap_or("");
+        canvas.draw_text(
+            x.saturating_add((start as i32).saturating_mul(6)),
+            y,
+            text,
+            text_color,
+        );
+        start = end;
+    }
+}
+
 fn render(
     canvas: &mut Canvas,
     scrollback: &Scrollback,
@@ -219,6 +365,10 @@ fn render(
     light_palette: bool,
     context_menu: Option<(i32, i32)>,
 ) {
+    #[cfg(feature = "qemu-self-test")]
+    canvas.reset_text_render_stats_with_timing();
+    #[cfg(feature = "qemu-self-test")]
+    let render_started = performance_counter_micros();
     let width = canvas.width();
     let height = canvas.height();
     let background = if light_palette {
@@ -278,10 +428,9 @@ fn render(
             continue;
         };
         let line_key = u16::MAX.saturating_sub(offset.min(u16::MAX as usize) as u16);
-        for (column, cell) in cells.iter().enumerate() {
-            if column >= visible_columns {
-                break;
-            }
+        let row_y = TOP_MARGIN + row as i32 * 10;
+        let row_cells = &cells[..cells.len().min(visible_columns)];
+        for (column, cell) in row_cells.iter().enumerate() {
             let selected = selected_range.is_some_and(|(start, end)| {
                 line_key >= start.0
                     && line_key <= end.0
@@ -299,30 +448,20 @@ fn render(
                         }
             });
             let x = LEFT_MARGIN + column as i32 * 6;
-            let y = TOP_MARGIN + row as i32 * 10;
             if cell.style.background != 0 {
                 canvas.fill_rect(
                     x,
-                    y,
+                    row_y,
                     6,
                     10,
                     color(cell.style.background.saturating_sub(1), false),
                 );
             }
             if selected {
-                canvas.fill_rect(x, y, 6, 10, selection_color);
-            }
-            if cell.character != ' ' {
-                let mut encoded = [0u8; 4];
-                let character = cell.character.encode_utf8(&mut encoded);
-                canvas.draw_text(
-                    x,
-                    y,
-                    character,
-                    color(cell.style.foreground, cell.style.bold),
-                );
+                canvas.fill_rect(x, row_y, 6, 10, selection_color);
             }
         }
+        draw_terminal_row_text(canvas, row_cells, LEFT_MARGIN, row_y);
     }
     if scrollback.view_offset() == 0 {
         let (cursor_row, cursor_column) = screen.cursor();
@@ -402,6 +541,20 @@ fn render(
             "Enter: one line | Ctrl+Enter: submit | Esc: cancel",
             accent,
         );
+    }
+
+    #[cfg(feature = "qemu-self-test")]
+    {
+        let render_elapsed_us = performance_counter_micros().saturating_sub(render_started);
+        let (text_glyphs, text_pixels, text_render_us, text_render_calls) =
+            canvas.take_text_render_stats();
+        TERMINAL_PERF_RENDER_CALLS.fetch_add(1, Ordering::Relaxed);
+        TERMINAL_PERF_RENDER_US.fetch_add(render_elapsed_us, Ordering::Relaxed);
+        TERMINAL_PERF_TEXT_GLYPHS.fetch_add(text_glyphs, Ordering::Relaxed);
+        TERMINAL_PERF_TEXT_PIXELS.fetch_add(text_pixels, Ordering::Relaxed);
+        TERMINAL_PERF_TEXT_RENDER_US.fetch_add(text_render_us, Ordering::Relaxed);
+        TERMINAL_PERF_TEXT_RENDER_CALLS.fetch_add(text_render_calls, Ordering::Relaxed);
+        report_terminal_perf_if_due();
     }
 }
 
@@ -1567,6 +1720,10 @@ fn run(server_pid: u64) -> i64 {
     #[cfg(feature = "qemu-self-test")]
     let mut input_prompt_reported = false;
     #[cfg(feature = "qemu-self-test")]
+    let mut external_command_seen = false;
+    #[cfg(feature = "qemu-self-test")]
+    let mut external_command_prompt_reported = false;
+    #[cfg(feature = "qemu-self-test")]
     let mut multiline_first_seen = false;
     #[cfg(feature = "qemu-self-test")]
     let mut multiline_second_seen = false;
@@ -1737,15 +1894,39 @@ fn run(server_pid: u64) -> i64 {
                     multiline_submit_prompt_reported = true;
                 }
                 #[cfg(feature = "qemu-self-test")]
+                let external_command_seen_before = external_command_seen;
+                #[cfg(feature = "qemu-self-test")]
                 if contains_streamed_pattern(
                     shell_output,
                     shell_output_history_len,
                     b"SHINU_DESK03_TERMINAL_MANAGED_INPUT_OK",
                 ) {
+                    external_command_seen = true;
                     let _ = write_all(
                         shinu_userland::STDERR,
                         b"SHINU_DESK03_EXTERNAL_COMMAND_INPUT_ROUTING_OK\n",
                     );
+                }
+                #[cfg(feature = "qemu-self-test")]
+                if !external_command_prompt_reported
+                    && ((external_command_seen_before
+                        && contains_streamed_pattern(
+                            shell_output,
+                            shell_output_history_len,
+                            b"shinu$ ",
+                        ))
+                        || contains_streamed_pattern_after(
+                            shell_output,
+                            shell_output_history_len,
+                            b"SHINU_DESK03_TERMINAL_MANAGED_INPUT_OK",
+                            b"shinu$ ",
+                        ))
+                {
+                    let _ = write_all(
+                        shinu_userland::STDERR,
+                        b"SHINU_DESK03_EXTERNAL_COMMAND_PROMPT_READY\n",
+                    );
+                    external_command_prompt_reported = true;
                 }
                 #[cfg(feature = "qemu-self-test")]
                 if contains_streamed_pattern(

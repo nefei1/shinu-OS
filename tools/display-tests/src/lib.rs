@@ -4,8 +4,9 @@ mod graphics {
     use alloc::vec::Vec;
 
     pub(crate) const FRAMEBUFFER_RGB: u8 = 1;
+    pub(crate) const MAX_DAMAGE_REGIONS: usize = 16;
 
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Copy, Debug, Default)]
     pub(crate) struct Rect {
         pub(crate) left: usize,
         pub(crate) top: usize,
@@ -61,6 +62,33 @@ mod graphics {
 
     pub(crate) struct Damage {
         pub(crate) bounds: Option<Rect>,
+        regions: [Rect; MAX_DAMAGE_REGIONS],
+        count: usize,
+    }
+
+    impl Damage {
+        fn mark(&mut self, rect: Rect) {
+            self.bounds = Some(match self.bounds {
+                Some(old) => Rect {
+                    left: old.left.min(rect.left),
+                    top: old.top.min(rect.top),
+                    right: old.right.max(rect.right),
+                    bottom: old.bottom.max(rect.bottom),
+                },
+                None => rect,
+            });
+            self.regions[0] = self.bounds.unwrap();
+            self.count = 1;
+        }
+
+        pub(crate) fn regions(&self) -> &[Rect] {
+            &self.regions[..self.count]
+        }
+
+        pub(crate) fn clear(&mut self) {
+            self.bounds = None;
+            self.count = 0;
+        }
     }
 
     pub(crate) struct Surface {
@@ -87,7 +115,11 @@ mod graphics {
                 width,
                 height,
                 pixels,
-                damage: Damage { bounds: None },
+                damage: Damage {
+                    bounds: None,
+                    regions: [Rect::default(); MAX_DAMAGE_REGIONS],
+                    count: 0,
+                },
             })
         }
 
@@ -95,19 +127,11 @@ mod graphics {
             if left >= right || top >= bottom {
                 return;
             }
-            self.damage.bounds = Some(match self.damage.bounds {
-                Some(old) => Rect {
-                    left: old.left.min(left),
-                    top: old.top.min(top),
-                    right: old.right.max(right),
-                    bottom: old.bottom.max(bottom),
-                },
-                None => Rect {
-                    left,
-                    top,
-                    right,
-                    bottom,
-                },
+            self.damage.mark(Rect {
+                left,
+                top,
+                right,
+                bottom,
             });
         }
 
@@ -205,6 +229,50 @@ mod graphics {
             }
         }
 
+        pub(crate) fn write_xrgb_region(
+            &mut self,
+            x: usize,
+            y: usize,
+            pixels: &[u32],
+            source_width: usize,
+            source_x: usize,
+            source_y: usize,
+            width: usize,
+            height: usize,
+        ) {
+            if width == 0 || height == 0 || source_width == 0 {
+                return;
+            }
+            let Some(source_right) = source_x.checked_add(width) else {
+                return;
+            };
+            let Some(source_bottom) = source_y.checked_add(height) else {
+                return;
+            };
+            let Some(destination_right) = x.checked_add(width) else {
+                return;
+            };
+            let Some(destination_bottom) = y.checked_add(height) else {
+                return;
+            };
+            let Some(source_end) = source_bottom.checked_mul(source_width) else {
+                return;
+            };
+            if source_right > source_width
+                || source_end > pixels.len()
+                || destination_right > self.width
+                || destination_bottom > self.height
+            {
+                return;
+            }
+            for row in 0..height {
+                let source_start = (source_y + row) * source_width + source_x;
+                let destination_start = (y + row) * self.width + x;
+                self.pixels[destination_start..destination_start + width]
+                    .copy_from_slice(&pixels[source_start..source_start + width]);
+            }
+        }
+
         pub(crate) fn present(&mut self) {
             unsafe {
                 core::ptr::copy_nonoverlapping(
@@ -230,6 +298,16 @@ mod scheduler {
 
 mod paging {
     pub(crate) fn current_user_range_accessible(_address: u64, _length: usize) -> bool {
+        true
+    }
+
+    pub(crate) fn current_user_strided_range_accessible(
+        _row_start: u64,
+        _row_stride: usize,
+        _row_offset: usize,
+        _row_bytes: usize,
+        _rows: usize,
+    ) -> bool {
         true
     }
 }

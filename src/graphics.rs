@@ -133,6 +133,14 @@ impl FramebufferInfo {
         })
     }
 
+    pub(crate) fn address(&self) -> *mut u8 {
+        self.address
+    }
+
+    pub(crate) fn scanout_bytes(&self) -> usize {
+        self.stride * self.height * BYTES_PER_PIXEL
+    }
+
     fn pixel_format(self) -> PixelFormat {
         PixelFormat {
             red: self.red,
@@ -142,7 +150,7 @@ impl FramebufferInfo {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Rect {
     pub(crate) left: usize,
     pub(crate) top: usize,
@@ -150,26 +158,173 @@ pub(crate) struct Rect {
     pub(crate) bottom: usize,
 }
 
-#[derive(Default)]
+pub(crate) const MAX_DAMAGE_REGIONS: usize = 16;
+
 pub(crate) struct Damage {
     pub(crate) bounds: Option<Rect>,
+    regions: [Rect; MAX_DAMAGE_REGIONS],
+    count: usize,
+}
+
+impl Default for Damage {
+    fn default() -> Self {
+        Self {
+            bounds: None,
+            regions: [Rect::default(); MAX_DAMAGE_REGIONS],
+            count: 0,
+        }
+    }
 }
 
 impl Damage {
-    fn mark(&mut self, rect: Rect) {
-        self.bounds = Some(match self.bounds {
-            Some(current) => Rect {
-                left: current.left.min(rect.left),
-                top: current.top.min(rect.top),
-                right: current.right.max(rect.right),
-                bottom: current.bottom.max(rect.bottom),
-            },
-            None => rect,
-        });
+    fn rect_area(rect: Rect) -> usize {
+        rect.right
+            .saturating_sub(rect.left)
+            .saturating_mul(rect.bottom.saturating_sub(rect.top))
     }
 
-    fn clear(&mut self) {
+    fn rect_union(left: Rect, right: Rect) -> Rect {
+        Rect {
+            left: left.left.min(right.left),
+            top: left.top.min(right.top),
+            right: left.right.max(right.right),
+            bottom: left.bottom.max(right.bottom),
+        }
+    }
+
+    fn merge_cost(left: Rect, right: Rect) -> (usize, Rect) {
+        let union = Self::rect_union(left, right);
+        let overlap_left = left.left.max(right.left);
+        let overlap_top = left.top.max(right.top);
+        let overlap_right = left.right.min(right.right);
+        let overlap_bottom = left.bottom.min(right.bottom);
+        let overlap = if overlap_left < overlap_right && overlap_top < overlap_bottom {
+            Self::rect_area(Rect {
+                left: overlap_left,
+                top: overlap_top,
+                right: overlap_right,
+                bottom: overlap_bottom,
+            })
+        } else {
+            0
+        };
+        let exact_coverage = Self::rect_area(left)
+            .saturating_add(Self::rect_area(right))
+            .saturating_sub(overlap);
+        (Self::rect_area(union).saturating_sub(exact_coverage), union)
+    }
+
+    fn mark(&mut self, rect: Rect) {
+        // Repeated writes inside an already dirty region cannot expand the
+        // invalidation set. Avoid the merge-cost scan for contained updates.
+        if self.regions[..self.count].iter().any(|existing| {
+            existing.left <= rect.left
+                && existing.top <= rect.top
+                && existing.right >= rect.right
+                && existing.bottom >= rect.bottom
+        }) {
+            return;
+        }
+
+        self.bounds = Some(match self.bounds {
+            Some(current) => Self::rect_union(current, rect),
+            None => rect,
+        });
+
+        let mut merged = rect;
+        // A later merge can expand the candidate enough to merge exactly
+        // with an earlier region already examined. Revisit the bounded list
+        // until stable so the kernel damage set stays normalized.
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let mut index = 0;
+            while index < self.count {
+                let existing = self.regions[index];
+                let (extra_area, union) = Self::merge_cost(existing, merged);
+                if extra_area == 0 {
+                    merged = union;
+                    self.count -= 1;
+                    self.regions[index] = self.regions[self.count];
+                    changed = true;
+                } else {
+                    index += 1;
+                }
+            }
+        }
+
+        if self.count < MAX_DAMAGE_REGIONS {
+            self.regions[self.count] = merged;
+            self.count += 1;
+            return;
+        }
+
+        // Keep the damage list bounded without turning a seventeenth sparse
+        // update into a full-surface scanout. Select the least expensive pair
+        // among the existing regions and the incoming region; the bounding
+        // union is conservative and therefore cannot lose invalidated pixels.
+        let mut candidates = [Rect::default(); MAX_DAMAGE_REGIONS + 1];
+        candidates[..MAX_DAMAGE_REGIONS].copy_from_slice(&self.regions);
+        candidates[MAX_DAMAGE_REGIONS] = merged;
+        let mut best = (usize::MAX, 0usize, 1usize, Rect::default());
+        for left in 0..candidates.len() {
+            for right in left + 1..candidates.len() {
+                let (cost, union) = Self::merge_cost(candidates[left], candidates[right]);
+                if cost < best.0 {
+                    best = (cost, left, right, union);
+                }
+            }
+        }
+
+        let (_, left, right, union) = best;
+        candidates[left] = union;
+        let last = candidates.len() - 1;
+        if right != last {
+            candidates[right] = candidates[last];
+        }
+
+        // The selected bounding box can now overlap or touch a third region
+        // even though all regions were disjoint before the capacity merge.
+        // Fold only neighbors whose union adds no pixels; otherwise retain the
+        // overlap rather than expanding the repaint into an empty corner.
+        let mut count = MAX_DAMAGE_REGIONS;
+        let mut merged_index = left;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let mut index = 0;
+            while index < count {
+                if index == merged_index {
+                    index += 1;
+                    continue;
+                }
+                let (extra_area, combined) =
+                    Self::merge_cost(candidates[merged_index], candidates[index]);
+                if extra_area == 0 {
+                    candidates[merged_index] = combined;
+                    count -= 1;
+                    candidates[index] = candidates[count];
+                    if merged_index == count {
+                        merged_index = index;
+                    }
+                    changed = true;
+                } else {
+                    index += 1;
+                }
+            }
+        }
+
+        self.regions.copy_from_slice(&candidates[..count]);
+        self.count = count;
+    }
+
+    pub(crate) fn regions(&self) -> &[Rect] {
+        &self.regions[..self.count]
+    }
+
+    pub(crate) fn clear(&mut self) {
         self.bounds = None;
+        self.count = 0;
     }
 }
 
@@ -234,7 +389,7 @@ impl Surface {
         }
 
         let index = y * self.width + x;
-        self.pixels[index] = pixel;
+        self.pixels[index] = pixel & 0x00FF_FFFF;
         self.damage.mark(Rect {
             left: x,
             top: y,
@@ -255,10 +410,15 @@ impl Surface {
             return;
         };
 
-        for row in rect.top..rect.bottom {
-            let start = row * self.width + rect.left;
-            let end = row * self.width + rect.right;
-            self.pixels[start..end].fill(pixel);
+        let pixel = pixel & 0x00FF_FFFF;
+        let mut row_start = rect.top * self.width + rect.left;
+        let row_width = rect.right - rect.left;
+        let row_count = rect.bottom - rect.top;
+        for row in 0..row_count {
+            self.pixels[row_start..row_start + row_width].fill(pixel);
+            if row + 1 < row_count {
+                row_start += self.width;
+            }
         }
 
         self.damage.mark(rect);
@@ -331,9 +491,17 @@ pub(crate) struct Graphics {
 impl Graphics {
     pub(crate) fn new(info: FramebufferInfo) -> Result<Self, VideoError> {
         let surface = Surface::new(info.width, info.height)?;
+        let non_temporal = scanout_uses_write_combining(info.address, info.scanout_bytes());
+        #[cfg(target_os = "none")]
+        crate::serial_write(if non_temporal {
+            b"SHINU_SCANOUT_MODE=MOVNTI_WC\r\n"
+        } else {
+            b"SHINU_SCANOUT_MODE=BULK_COPY\r\n"
+        });
         let scanout = Scanout {
             address: info.address.cast::<u32>(),
             stride: info.stride,
+            non_temporal,
         };
         let format = info.pixel_format();
 
@@ -396,10 +564,9 @@ impl Graphics {
             && self.format.blue.maximum == 0xFF
             && self.format.blue.shift == 0
         {
+            // Kernel surface pixels are normalized when the user frame is
+            // accepted, so the common RGB layout needs only a bulk row copy.
             destination.copy_from_slice(&pixels[..count]);
-            for pixel in destination {
-                *pixel &= 0x00FF_FFFF;
-            }
         } else {
             for (destination, &pixel) in destination.iter_mut().zip(&pixels[..count]) {
                 let red = ((pixel >> 16) & 0xFF) as u8;
@@ -417,6 +584,101 @@ impl Graphics {
         });
     }
 
+    /// Copies an XRGB8888 rectangle and records its damage once.
+    /// Source and destination coordinates must already be clipped by the caller.
+    pub(crate) fn write_xrgb_region(
+        &mut self,
+        x: usize,
+        y: usize,
+        pixels: &[u32],
+        source_width: usize,
+        source_x: usize,
+        source_y: usize,
+        width: usize,
+        height: usize,
+    ) {
+        if width == 0 || height == 0 || source_width == 0 {
+            return;
+        }
+        let Some(source_right) = source_x.checked_add(width) else {
+            return;
+        };
+        let Some(source_bottom) = source_y.checked_add(height) else {
+            return;
+        };
+        let Some(destination_right) = x.checked_add(width) else {
+            return;
+        };
+        let Some(destination_bottom) = y.checked_add(height) else {
+            return;
+        };
+        let Some(source_end) = source_bottom.checked_mul(source_width) else {
+            return;
+        };
+        if source_right > source_width
+            || source_end > pixels.len()
+            || destination_right > self.surface.width
+            || destination_bottom > self.surface.height
+        {
+            return;
+        }
+
+        let direct_rgb = self.format.red.maximum == 0xFF
+            && self.format.red.shift == 16
+            && self.format.green.maximum == 0xFF
+            && self.format.green.shift == 8
+            && self.format.blue.maximum == 0xFF
+            && self.format.blue.shift == 0;
+        if direct_rgb
+            && x == 0
+            && source_x == 0
+            && width == source_width
+            && width == self.surface.width
+        {
+            // A full-width rectangle is contiguous in both buffers. Copy it
+            // once instead of issuing one slice copy per row.
+            let source_start = source_y * source_width;
+            let destination_start = y * self.surface.width;
+            let pixel_count = width * height;
+            self.surface.pixels[destination_start..destination_start + pixel_count]
+                .copy_from_slice(&pixels[source_start..source_start + pixel_count]);
+        } else {
+            // The source rectangle and destination bounds were validated
+            // above. Resolve the first row offsets once and advance by each
+            // buffer's stride for subsequent rows.
+            let mut source_start = source_y * source_width + source_x;
+            let mut destination_start = y * self.surface.width + x;
+            for row in 0..height {
+                let source = &pixels[source_start..source_start + width];
+                let destination =
+                    &mut self.surface.pixels[destination_start..destination_start + width];
+                if direct_rgb {
+                    // Kernel-owned surface pixels are normalized when the user
+                    // frame is accepted, so composition needs only the bulk copy.
+                    destination.copy_from_slice(source);
+                } else {
+                    for (destination, &pixel) in destination.iter_mut().zip(source) {
+                        let red = ((pixel >> 16) & 0xFF) as u8;
+                        let green = ((pixel >> 8) & 0xFF) as u8;
+                        let blue = (pixel & 0xFF) as u8;
+                        *destination = self.format.pack((red, green, blue));
+                    }
+                }
+                if row + 1 < height {
+                    source_start += source_width;
+                    destination_start += self.surface.width;
+                }
+            }
+        }
+
+        self.surface.damage.mark(Rect {
+            left: x,
+            top: y,
+            right: destination_right,
+            bottom: destination_bottom,
+        });
+    }
+
     /// Copies rows within the off-screen surface using memmove semantics.
     pub(crate) fn copy_rows(&mut self, destination_y: usize, source_y: usize, row_count: usize) {
         self.surface.copy_rows(destination_y, source_y, row_count);
@@ -426,40 +688,215 @@ impl Graphics {
     /// The scanout operation is synchronous and best-effort; it does not
     /// provide VSync or tear-free guarantees.
     pub(crate) fn present(&mut self) {
-        if let Some(damage) = self.surface.damage.bounds {
-            self.scanout.present(&self.surface, damage);
+        if self.surface.damage.bounds.is_some() {
+            let mut used_non_temporal = false;
+            for &damage in self.surface.damage.regions() {
+                used_non_temporal |= self.scanout.present(&self.surface, damage);
+            }
+            if used_non_temporal {
+                // MOVNTI stores are weakly ordered; drain WC buffers before
+                // the synchronous present syscall returns to user space.
+                finish_scanout_writes();
+            }
             self.surface.damage.clear();
         }
     }
 }
 
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+fn scanout_uses_write_combining(address: *mut u8, byte_len: usize) -> bool {
+    let features = crate::cpu::identify().features;
+    if !features.sse2 || byte_len == 0 {
+        return false;
+    }
+
+    let Some(pat) = crate::cpu::read_pat(features) else {
+        return false;
+    };
+    let start = address as u64;
+    let Some(end) = start.checked_add(byte_len as u64 - 1) else {
+        return false;
+    };
+    let mut page = start & !0xFFF;
+    let last_page = end & !0xFFF;
+
+    // Limine supplies a contiguous framebuffer aperture. Verify every page,
+    // not only the endpoints, before using non-temporal writes on the range.
+    loop {
+        let Some(index) = crate::paging::current_mapping_pat_index(page) else {
+            return false;
+        };
+        let memory_type = ((pat >> (u32::from(index) * 8)) & 0xFF) as u8 & 0x7;
+        if memory_type != 1 {
+            return false;
+        }
+        if page == last_page {
+            break;
+        }
+        let Some(next_page) = page.checked_add(4096) else {
+            return false;
+        };
+        page = next_page;
+    }
+
+    true
+}
+
+#[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
+fn scanout_uses_write_combining(_address: *mut u8, _byte_len: usize) -> bool {
+    // Host tests must not inspect privileged page tables or read IA32_PAT.
+    false
+}
+
 struct Scanout {
     address: *mut u32,
     stride: usize,
+    non_temporal: bool,
 }
 
 impl Scanout {
-    fn present(&mut self, surface: &Surface, damage: Rect) {
+    fn present(&mut self, surface: &Surface, damage: Rect) -> bool {
         let row_width = damage.right - damage.left;
+        if damage.left == 0 && damage.right == surface.width && self.stride == surface.width {
+            // With matching packed strides the entire full-width rectangle is
+            // contiguous in scanout as well as in the retained surface.
+            let source_start = damage.top * surface.width;
+            let pixel_count = row_width * (damage.bottom - damage.top);
+            // SAFETY: damage is clipped to the framebuffer dimensions;
+            // FramebufferInfo validated the mapped writable range and stride;
+            // source belongs to the distinct kernel-owned surface allocation,
+            // so the source and destination ranges cannot overlap.
+            return unsafe {
+                copy_scanout_pixels(
+                    self.address.add(damage.top * self.stride),
+                    surface.pixels.as_ptr().add(source_start),
+                    pixel_count,
+                    self.non_temporal,
+                )
+            };
+        }
 
-        for row in damage.top..damage.bottom {
-            let source_start = row * surface.width + damage.left;
-            let destination_start = row * self.stride + damage.left;
+        let mut used_non_temporal = false;
+        let row_count = damage.bottom - damage.top;
+        let mut source_start = damage.top * surface.width + damage.left;
+        let mut destination_start = damage.top * self.stride + damage.left;
+        for row in 0..row_count {
+            let source = &surface.pixels[source_start..source_start + row_width];
 
-            for column in 0..row_width {
-                let pixel = surface.pixels[source_start + column];
-                // The framebuffer range, stride, and all offsets were checked
-                // when FramebufferInfo was captured. This is the only module
-                // that performs volatile writes to the physical scanout.
-                unsafe {
-                    self.address
-                        .add(destination_start + column)
-                        .write_volatile(pixel);
-                }
+            // SAFETY: damage is clipped to the framebuffer dimensions;
+            // FramebufferInfo validated the mapped writable range and stride;
+            // source belongs to the distinct kernel-owned surface allocation,
+            // so the source and destination ranges cannot overlap.
+            used_non_temporal |= unsafe {
+                copy_scanout_pixels(
+                    self.address.add(destination_start),
+                    source.as_ptr(),
+                    row_width,
+                    self.non_temporal,
+                )
+            };
+            if row + 1 < row_count {
+                source_start += surface.width;
+                destination_start += self.stride;
             }
         }
+        used_non_temporal
     }
 }
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn copy_scanout_pixels(
+    destination: *mut u32,
+    source: *const u32,
+    count: usize,
+    non_temporal: bool,
+) -> bool {
+    if !non_temporal || count < 64 {
+        // SAFETY: callers provide distinct, valid ranges of count pixels.
+        unsafe { core::ptr::copy_nonoverlapping(source, destination, count) };
+        return false;
+    }
+
+    // MOVNTI writes a 64-bit GPR value and does not touch XMM/FPU state. Align
+    // the destination to eight bytes with at most one ordinary pixel store.
+    let prefix = ((8 - (destination as usize & 7)) & 7) / 4;
+    if prefix != 0 {
+        // SAFETY: the prefix is within the caller-validated range.
+        unsafe { core::ptr::copy_nonoverlapping(source, destination, prefix) };
+    }
+
+    let mut index = prefix;
+    while index + 16 <= count {
+        // Eight GPR loads and eight non-temporal stores reduce loop/asm
+        // overhead without borrowing XMM registers or changing FPU state.
+        let source_block = unsafe { source.add(index) };
+        let destination_block = unsafe { destination.add(index) };
+        unsafe {
+            core::arch::asm!(
+                "mov rax, qword ptr [{source}]",
+                "mov rdx, qword ptr [{source} + 8]",
+                "mov rcx, qword ptr [{source} + 16]",
+                "mov r8, qword ptr [{source} + 24]",
+                "mov r9, qword ptr [{source} + 32]",
+                "mov r10, qword ptr [{source} + 40]",
+                "mov r11, qword ptr [{source} + 48]",
+                "mov rsi, qword ptr [{source} + 56]",
+                "movnti qword ptr [{destination}], rax",
+                "movnti qword ptr [{destination} + 8], rdx",
+                "movnti qword ptr [{destination} + 16], rcx",
+                "movnti qword ptr [{destination} + 24], r8",
+                "movnti qword ptr [{destination} + 32], r9",
+                "movnti qword ptr [{destination} + 40], r10",
+                "movnti qword ptr [{destination} + 48], r11",
+                "movnti qword ptr [{destination} + 56], rsi",
+                source = in(reg) source_block,
+                destination = in(reg) destination_block,
+                out("rax") _,
+                out("rdx") _,
+                out("rcx") _,
+                out("r8") _,
+                out("r9") _,
+                out("r10") _,
+                out("r11") _,
+                out("rsi") _,
+                options(nostack, preserves_flags),
+            );
+        }
+        index += 16;
+    }
+
+    if index < count {
+        // SAFETY: the tail is shorter than one unrolled block and remains in range.
+        unsafe {
+            core::ptr::copy_nonoverlapping(source.add(index), destination.add(index), count - index)
+        };
+    }
+
+    true
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+unsafe fn copy_scanout_pixels(
+    destination: *mut u32,
+    source: *const u32,
+    count: usize,
+    _non_temporal: bool,
+) -> bool {
+    // SAFETY: callers provide distinct, valid ranges of count pixels.
+    unsafe { core::ptr::copy_nonoverlapping(source, destination, count) };
+    false
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn finish_scanout_writes() {
+    // SAFETY: SFENCE orders the preceding MOVNTI stores without using XMM state.
+    unsafe { core::arch::asm!("sfence", options(nostack, preserves_flags)) };
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+#[inline]
+fn finish_scanout_writes() {}
 
 #[cfg(test)]
 mod tests {
@@ -493,6 +930,51 @@ mod tests {
 
     fn rgb_info(scanout: &mut [u32], width: u64, height: u64, pitch: u64) -> FramebufferInfo {
         info(scanout, width, height, pitch, [(8, 16), (8, 8), (8, 0)])
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn non_temporal_copy_handles_alignment_prefix_and_tail_without_xmm_state() {
+        #[repr(align(8))]
+        struct AlignedPixels([u32; 70]);
+
+        let source: [u32; 68] = core::array::from_fn(|index| {
+            (index as u32)
+                .wrapping_mul(0x0101_0101)
+                .wrapping_add(0x1020_3040)
+        });
+        let mut destination = AlignedPixels([SENTINEL; 70]);
+
+        // The one-pixel offset makes the destination four-byte but not
+        // eight-byte aligned; the 64-pixel span exercises both prefix and tail.
+        let used = unsafe {
+            copy_scanout_pixels(
+                destination.0.as_mut_ptr().add(1),
+                source.as_ptr().add(2),
+                64,
+                true,
+            )
+        };
+        finish_scanout_writes();
+
+        assert!(used);
+        assert_eq!(&destination.0[1..65], &source[2..66]);
+        assert_eq!(destination.0[0], SENTINEL);
+        assert_eq!(destination.0[65], SENTINEL);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn short_scanout_spans_keep_the_bulk_copy_path() {
+        let source: [u32; 64] = core::array::from_fn(|index| index as u32 + 1);
+        let mut destination = [SENTINEL; 64];
+
+        let used =
+            unsafe { copy_scanout_pixels(destination.as_mut_ptr(), source.as_ptr(), 63, true) };
+
+        assert!(!used);
+        assert_eq!(&destination[..63], &source[..63]);
+        assert_eq!(destination[63], SENTINEL);
     }
 
     #[test]
@@ -593,6 +1075,88 @@ mod tests {
     }
 
     #[test]
+    fn writes_xrgb_region_and_tracks_damage_once() {
+        let mut scanout = [SENTINEL; 16];
+        let info = rgb_info(&mut scanout, 4, 4, 16);
+        let mut graphics = Graphics::new(info).unwrap();
+        let source = [
+            0x0000_0001,
+            0x0000_0002,
+            0x0000_0003,
+            0x0000_0004,
+            0x0000_0011,
+            0x0000_0012,
+            0x0000_0013,
+            0x0000_0014,
+            0x0000_0021,
+            0x0000_0022,
+            0x0000_0023,
+            0x0000_0024,
+            0x0000_0031,
+            0x0000_0032,
+            0x0000_0033,
+            0x0000_0034,
+        ];
+
+        graphics.write_xrgb_region(1, 1, &source, 4, 1, 1, 2, 2);
+
+        assert_eq!(graphics.surface.pixels[5], 0x0000_0012);
+        assert_eq!(graphics.surface.pixels[6], 0x0000_0013);
+        assert_eq!(graphics.surface.pixels[9], 0x0000_0022);
+        assert_eq!(graphics.surface.pixels[10], 0x0000_0023);
+        assert_eq!(
+            graphics.surface.damage.bounds,
+            Some(Rect {
+                left: 1,
+                top: 1,
+                right: 3,
+                bottom: 3,
+            })
+        );
+    }
+
+    #[test]
+    fn full_width_xrgb_region_copies_contiguous_rows() {
+        let mut scanout = [SENTINEL; 16];
+        let info = rgb_info(&mut scanout, 4, 4, 16);
+        let mut graphics = Graphics::new(info).unwrap();
+        let source = [1, 2, 3, 4, 11, 12, 13, 14, 21, 22, 23, 24, 31, 32, 33, 34];
+
+        graphics.write_xrgb_region(0, 1, &source, 4, 0, 0, 4, 2);
+        assert_eq!(
+            &graphics.surface.pixels[4..12],
+            &[1, 2, 3, 4, 11, 12, 13, 14]
+        );
+        graphics.present();
+        assert_eq!(&scanout[4..12], &[1, 2, 3, 4, 11, 12, 13, 14]);
+        assert_eq!(&scanout[..4], &[SENTINEL; 4]);
+        assert_eq!(&scanout[12..], &[SENTINEL; 4]);
+    }
+
+    #[test]
+    fn full_width_scanout_copy_preserves_unmodified_rows() {
+        let mut scanout = [SENTINEL; 16];
+        let info = rgb_info(&mut scanout, 4, 4, 16);
+        let mut graphics = Graphics::new(info).unwrap();
+
+        graphics.fill_rect(0, 1, 4, 2, (0x12, 0x34, 0x56));
+        graphics.present();
+
+        assert_eq!(&scanout[..4], &[SENTINEL; 4]);
+        assert_eq!(&scanout[4..12], &[0x0012_3456; 8]);
+        assert_eq!(&scanout[12..], &[SENTINEL; 4]);
+    }
+
+    #[test]
+    fn surface_writes_normalize_unused_xrgb_channel() {
+        let mut surface = Surface::new(2, 2).unwrap();
+        surface.put_pixel(0, 0, 0xAB12_3456);
+        surface.fill_rect(1, 0, 1, 1, 0xCD65_4321);
+        assert_eq!(surface.pixels[0], 0x0012_3456);
+        assert_eq!(surface.pixels[1], 0x0065_4321);
+    }
+
+    #[test]
     fn clips_rectangles_and_ignores_out_of_bounds_pixels_without_overflow() {
         let mut scanout = [SENTINEL; 16];
         let info = rgb_info(&mut scanout, 4, 4, 16);
@@ -642,6 +1206,7 @@ mod tests {
 
         graphics.present();
         assert_eq!(graphics.surface.damage.bounds, None);
+        assert!(graphics.surface.damage.regions().is_empty());
     }
 
     #[test]
@@ -659,6 +1224,239 @@ mod tests {
         for index in [0, 2, 3, 4, 5, 7, 8, 9] {
             assert_eq!(scanout[index], SENTINEL, "scanout index {index}");
         }
+    }
+
+    #[test]
+    fn presentation_unrolled_scanout_writes_preserve_odd_width_tail_and_pitch() {
+        let mut scanout = [SENTINEL; 18];
+        let info = rgb_info(&mut scanout, 7, 2, 9 * 4);
+        let mut graphics = Graphics::new(info).unwrap();
+
+        graphics.fill_rect(1, 0, 5, 2, (0x12, 0x34, 0x56));
+        graphics.present();
+
+        for row in 0..2 {
+            let base = row * 9;
+            assert_eq!(scanout[base], SENTINEL);
+            for column in 1..6 {
+                assert_eq!(scanout[base + column], 0x0012_3456);
+            }
+            for column in 6..9 {
+                assert_eq!(scanout[base + column], SENTINEL);
+            }
+        }
+    }
+
+    #[test]
+    fn damage_inside_an_existing_region_does_not_change_the_region_set() {
+        let mut damage = Damage::default();
+        damage.mark(Rect {
+            left: 0,
+            top: 0,
+            right: 16,
+            bottom: 12,
+        });
+        let before = damage.regions().to_vec();
+        let bounds = damage.bounds;
+
+        damage.mark(Rect {
+            left: 2,
+            top: 3,
+            right: 8,
+            bottom: 9,
+        });
+        damage.mark(Rect {
+            left: 4,
+            top: 4,
+            right: 5,
+            bottom: 5,
+        });
+
+        assert_eq!(damage.regions(), before);
+        assert_eq!(damage.bounds, bounds);
+    }
+
+    #[test]
+    fn damage_merging_revisits_regions_after_a_later_merge_expands_the_union() {
+        let mut damage = Damage::default();
+
+        // The third rectangle first joins the second one. That expanded
+        // rectangle then becomes exactly adjacent to the first one.
+        damage.mark(Rect {
+            left: 0,
+            top: 0,
+            right: 4,
+            bottom: 4,
+        });
+        damage.mark(Rect {
+            left: 4,
+            top: 0,
+            right: 8,
+            bottom: 2,
+        });
+        damage.mark(Rect {
+            left: 4,
+            top: 2,
+            right: 8,
+            bottom: 4,
+        });
+
+        assert_eq!(
+            damage.regions(),
+            &[Rect {
+                left: 0,
+                top: 0,
+                right: 8,
+                bottom: 4,
+            }]
+        );
+        assert_eq!(
+            damage.bounds,
+            Some(Rect {
+                left: 0,
+                top: 0,
+                right: 8,
+                bottom: 4,
+            })
+        );
+    }
+
+    #[test]
+    fn overlapping_l_shaped_damage_keeps_the_bounding_box_overdraw_out() {
+        let mut scanout = [SENTINEL; 32 * 32];
+        let info = rgb_info(&mut scanout, 32, 32, 32 * 4);
+        let mut graphics = Graphics::new(info).unwrap();
+
+        graphics.fill_rect(0, 0, 10, 10, (255, 0, 0));
+        graphics.fill_rect(5, 5, 10, 10, (0, 0, 255));
+
+        let regions = graphics.surface.damage.regions();
+        assert_eq!(regions.len(), 2);
+        assert!(regions.contains(&Rect {
+            left: 0,
+            top: 0,
+            right: 10,
+            bottom: 10,
+        }));
+        assert!(regions.contains(&Rect {
+            left: 5,
+            top: 5,
+            right: 15,
+            bottom: 15,
+        }));
+    }
+
+    #[test]
+    fn damage_region_capacity_overflow_merges_the_least_overdraw_pair() {
+        let mut scanout = [SENTINEL; 128 * 128];
+        let info = rgb_info(&mut scanout, 128, 128, 128 * 4);
+        let mut graphics = Graphics::new(info).unwrap();
+        let mut invalidated = [(0usize, 0usize); MAX_DAMAGE_REGIONS + 1];
+
+        for (index, point) in invalidated.iter_mut().enumerate() {
+            let offset = if index == 0 {
+                0
+            } else if index == 1 {
+                3
+            } else {
+                12 + (index - 2) * 7
+            };
+            *point = (offset, offset);
+            graphics.fill_rect(offset, offset, 1, 1, (255, 0, 0));
+        }
+
+        let regions = graphics.surface.damage.regions();
+        assert_eq!(regions.len(), MAX_DAMAGE_REGIONS);
+        assert!(
+            regions.iter().any(|region| {
+                region.left == 0 && region.top == 0 && region.right == 4 && region.bottom == 4
+            }),
+            "the closest pair should be merged before more distant damage"
+        );
+        for (x, y) in invalidated {
+            assert!(
+                regions.iter().any(|region| {
+                    region.left <= x && x < region.right && region.top <= y && y < region.bottom
+                }),
+                "overflow coalescing dropped invalidated pixel ({x}, {y})"
+            );
+        }
+        assert!(
+            regions.iter().all(|region| {
+                region.left != 0 || region.top != 0 || region.right != 128 || region.bottom != 128
+            }),
+            "sparse overflow should not force a full-surface repaint"
+        );
+    }
+
+    #[test]
+    fn overflow_merge_keeps_positive_overdraw_neighbors_separate() {
+        let mut scanout = [SENTINEL; 128 * 128];
+        let info = rgb_info(&mut scanout, 128, 128, 128 * 4);
+        let mut graphics = Graphics::new(info).unwrap();
+        let rectangles = [
+            (20, 0, 3, 1),
+            (27, 35, 3, 1),
+            (16, 29, 3, 1),
+            (15, 6, 1, 4),
+            (1, 36, 4, 4),
+            (20, 4, 2, 2),
+            (23, 14, 3, 2),
+            (2, 15, 1, 3),
+            (30, 17, 2, 3),
+            (9, 27, 2, 3),
+            (26, 0, 2, 2),
+            (37, 34, 4, 2),
+            (27, 8, 4, 3),
+            (17, 31, 2, 1),
+            (23, 28, 2, 3),
+            (22, 37, 2, 2),
+            (16, 30, 1, 4),
+        ];
+
+        for &(x, y, width, height) in &rectangles {
+            graphics.fill_rect(x, y, width, height, (255, 0, 0));
+        }
+
+        let regions = graphics.surface.damage.regions();
+        assert_eq!(
+            regions.len(),
+            MAX_DAMAGE_REGIONS,
+            "positive-overdraw overlap should remain separate instead of expanding the repaint"
+        );
+        for &(x, y, width, height) in &rectangles {
+            for row in y..y + height {
+                for column in x..x + width {
+                    assert!(
+                        regions.iter().any(|region| {
+                            region.left <= column
+                                && column < region.right
+                                && region.top <= row
+                                && row < region.bottom
+                        }),
+                        "overflow normalization dropped pixel ({column}, {row})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn disjoint_damage_regions_present_without_copying_the_corridor() {
+        let mut scanout = [SENTINEL; 32];
+        let info = rgb_info(&mut scanout, 8, 4, 32);
+        let mut graphics = Graphics::new(info).unwrap();
+
+        graphics.fill_rect(0, 0, 1, 1, (255, 0, 0));
+        graphics.fill_rect(6, 2, 1, 1, (0, 0, 255));
+        assert_eq!(graphics.surface.damage.regions().len(), 2);
+
+        graphics.present();
+
+        assert_eq!(scanout[0], 0x00FF_0000);
+        assert_eq!(scanout[2 * 8 + 6], 0x0000_00FF);
+        assert_eq!(scanout[2 * 8 + 2], SENTINEL);
+        assert_eq!(scanout[3 * 8 + 7], SENTINEL);
     }
 
     #[test]

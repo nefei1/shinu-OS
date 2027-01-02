@@ -17,7 +17,7 @@ LIMINE_READELF_FOR_TARGET ?= $(shell if command -v llvm-readelf >/dev/null 2>&1;
 
 QEMU ?= qemu-system-x86_64
 QEMU_MEMORY ?= 512M
-QEMU_CPUS ?= 1
+QEMU_CPUS ?= auto
 QEMU_DISPLAY ?= default
 QEMU_DISK_IMAGE ?= .local/shinu-qemu-disk.img
 QEMU_DISK_SIZE_GIB ?= 8
@@ -186,7 +186,7 @@ virtio-fault-test-image: smp-timeout-test-image
 virtio-userland-test-image: userland-test limine
 	SHINU_USERLAND_NORMAL_BIN_DIR="$(USERLAND_TEST_BIN_DIR)" \
 	CARGO_TARGET_DIR="$(abspath $(SMP_TIMEOUT_TARGET_DIR))" \
-	cargo +$(RUST_TOOLCHAIN) build --target $(RUST_TARGET) --profile $(BUILD_PROFILE) --features smp-test-hooks
+	cargo +$(RUST_TOOLCHAIN) build --target $(RUST_TARGET) --profile $(BUILD_PROFILE) --features smp-test-hooks,qemu-perf-counter
 	rm -rf $(VIRTIO_USERLAND_TEST_ISO_ROOT)
 	mkdir -p $(VIRTIO_USERLAND_TEST_ISO_ROOT)/boot/limine $(VIRTIO_USERLAND_TEST_ISO_ROOT)/EFI/BOOT
 	cp $(SMP_TIMEOUT_KERNEL) $(VIRTIO_USERLAND_TEST_ISO_ROOT)/boot/shinu-kernel
@@ -315,7 +315,7 @@ install-disk: kernel limine qemu-disk
 run-disk: install-disk
 	python3 scripts/qemu_uefi.py --disk "$(QEMU_DISK_IMAGE)" \
 		--vars-image "$(OVMF_VARS_IMAGE)" --qemu "$(QEMU)" --memory "$(QEMU_MEMORY)" --cpus "$(QEMU_CPUS)" \
-		--display "$(QEMU_DISPLAY)" --allow-guest-reboot \
+		--display "$(QEMU_DISPLAY)" --allow-guest-reboot --fresh-vars \
 		$(if $(OVMF_CODE),--code "$(OVMF_CODE)") \
 		$(if $(OVMF_VARS_TEMPLATE),--vars-template "$(OVMF_VARS_TEMPLATE)")
 
@@ -326,7 +326,7 @@ run: image qemu-disk
 	python3 scripts/qemu_uefi.py --disk "$(QEMU_DISK_IMAGE)" \
 		--vars-image "$(OVMF_VARS_IMAGE)" --iso "$(ISO_IMAGE)" \
 		--qemu "$(QEMU)" --memory "$(QEMU_MEMORY)" --cpus "$(QEMU_CPUS)" \
-		--display "$(QEMU_DISPLAY)" --allow-guest-reboot \
+		--display "$(QEMU_DISPLAY)" --allow-guest-reboot --fresh-vars \
 		$(if $(OVMF_CODE),--code "$(OVMF_CODE)") \
 		$(if $(OVMF_VARS_TEMPLATE),--vars-template "$(OVMF_VARS_TEMPLATE)")
 

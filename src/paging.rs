@@ -791,6 +791,36 @@ pub fn inspect_kernel_mapping_from_root(root_physical: u64, virtual_address: u64
     entries
 }
 
+/// Returns the PAT index selected by the leaf mapping for a virtual address.
+/// The result accounts for the distinct PAT bit position in 4 KiB and large pages.
+fn mapping_pat_index(entries: [u64; 4]) -> Option<u8> {
+    if entries[0] & PAGE_PRESENT == 0 {
+        return None;
+    }
+
+    let (leaf, pat_mask) = if entries[1] & (PAGE_PRESENT | PAGE_LARGE)
+        == (PAGE_PRESENT | PAGE_LARGE)
+    {
+        (entries[1], PAGE_PAT_LARGE)
+    } else if entries[2] & (PAGE_PRESENT | PAGE_LARGE) == (PAGE_PRESENT | PAGE_LARGE) {
+        (entries[2], PAGE_PAT_LARGE)
+    } else if entries[3] & PAGE_PRESENT != 0 {
+        (entries[3], PAGE_PAT_4K)
+    } else {
+        return None;
+    };
+
+    let pat = u8::from(leaf & pat_mask != 0);
+    let pcd = u8::from(leaf & PAGE_CACHE_DISABLE != 0);
+    let pwt = u8::from(leaf & PAGE_WRITE_THROUGH != 0);
+    Some((pat << 2) | (pcd << 1) | pwt)
+}
+
+/// Inspects the active page-table leaf and returns its IA32_PAT selector.
+pub fn current_mapping_pat_index(virtual_address: u64) -> Option<u8> {
+    mapping_pat_index(inspect_current_mapping(virtual_address))
+}
+
 /// Returns the physical translation for a virtual address in the active root.
 pub fn current_translation(virtual_address: u64) -> Result<Option<u64>, PagingError> {
     PageMapper::current()?.translate(virtual_address)
@@ -1410,6 +1440,126 @@ pub fn activate_root_physical(root_physical: u64) -> Result<(), PagingError> {
 /// in the currently active address space.
 pub fn current_user_range_accessible(start: u64, length: usize) -> bool {
     current_user_range_has_permission(start, length, false)
+}
+
+fn strided_range_end_offset(
+    row_stride: usize,
+    row_offset: usize,
+    row_length: usize,
+    row_count: usize,
+) -> Option<usize> {
+    let row_end = row_offset.checked_add(row_length)?;
+    if row_end > row_stride {
+        return None;
+    }
+    row_stride
+        .checked_mul(row_count - 1)?
+        .checked_add(row_end)
+}
+
+fn strided_range_pages_accessible(
+    start: u64,
+    row_stride: usize,
+    row_offset: usize,
+    row_length: usize,
+    row_count: usize,
+    mut page_is_accessible: impl FnMut(u64) -> bool,
+) -> bool {
+    if row_count == 0 || row_length == 0 {
+        return true;
+    }
+    if start == 0 || start & (1 << 47) != 0 {
+        return false;
+    }
+
+    let Some(last_end_offset) =
+        strided_range_end_offset(row_stride, row_offset, row_length, row_count)
+    else {
+        return false;
+    };
+    let Some(end) = start.checked_add(last_end_offset as u64) else {
+        return false;
+    };
+    if end <= start || end > (1u64 << 47) {
+        return false;
+    }
+
+    let mut previous_page = None;
+    for row in 0..row_count {
+        let Some(row_delta) = row_stride.checked_mul(row) else {
+            return false;
+        };
+        let Some(row_start) = start
+            .checked_add(row_offset as u64)
+            .and_then(|address| address.checked_add(row_delta as u64))
+        else {
+            return false;
+        };
+        let Some(row_end) = row_start.checked_add(row_length as u64) else {
+            return false;
+        };
+        let mut page = row_start & !(PAGE_SIZE - 1);
+        let last_page = (row_end - 1) & !(PAGE_SIZE - 1);
+
+        loop {
+            if previous_page != Some(page) {
+                if !page_is_accessible(page) {
+                    return false;
+                }
+                previous_page = Some(page);
+            }
+            if page == last_page {
+                break;
+            }
+            let Some(next_page) = page.checked_add(PAGE_SIZE) else {
+                return false;
+            };
+            page = next_page;
+        }
+    }
+
+    true
+}
+
+/// Checks only the pages touched by a sequence of equally sized user-memory rows.
+///
+/// Rows must be ordered and non-overlapping. Pages shared by adjacent rows are
+/// checked once, so narrow damage rectangles do not require validating the
+/// untouched portions of the backing surface.
+pub fn current_user_strided_range_accessible(
+    start: u64,
+    row_stride: usize,
+    row_offset: usize,
+    row_length: usize,
+    row_count: usize,
+) -> bool {
+    if row_count == 0 || row_length == 0 {
+        return true;
+    }
+    let Some(last_end_offset) =
+        strided_range_end_offset(row_stride, row_offset, row_length, row_count)
+    else {
+        return false;
+    };
+    let Some(end) = start.checked_add(last_end_offset as u64) else {
+        return false;
+    };
+    if start == 0 || start & (1 << 47) != 0 || end <= start || end > (1u64 << 47) {
+        return false;
+    }
+
+    let mapper = match PageMapper::current() {
+        Ok(mapper) => mapper,
+        Err(_) => return false,
+    };
+    strided_range_pages_accessible(
+        start,
+        row_stride,
+        row_offset,
+        row_length,
+        row_count,
+        |page| matches!(mapper.is_user_accessible(page), Ok(true)),
+    )
 }
 
 /// Checks that every page touched by a bounded user output buffer is user-writable.
@@ -2035,5 +2185,100 @@ impl Drop for MappedRange {
             let virtual_address = self.virtual_base + (index as u64) * PAGE_SIZE;
             let _ = self.mapper.unmap_page(virtual_address);
         }
+    }
+}
+
+#[cfg(test)]
+mod strided_user_range_tests {
+    use super::{strided_range_end_offset, strided_range_pages_accessible, PAGE_SIZE};
+
+    #[test]
+    fn extracts_pat_index_from_4k_and_large_page_leaves() {
+        use super::{mapping_pat_index, PAGE_CACHE_DISABLE, PAGE_LARGE, PAGE_PAT_4K, PAGE_PAT_LARGE, PAGE_PRESENT, PAGE_WRITE_THROUGH};
+
+        let mut entries = [PAGE_PRESENT, PAGE_PRESENT, PAGE_PRESENT, PAGE_PRESENT];
+        assert_eq!(mapping_pat_index(entries), Some(0));
+
+        entries[3] |= PAGE_PAT_4K | PAGE_CACHE_DISABLE | PAGE_WRITE_THROUGH;
+        assert_eq!(mapping_pat_index(entries), Some(7));
+
+        entries = [PAGE_PRESENT, PAGE_PRESENT | PAGE_LARGE | PAGE_PAT_LARGE | PAGE_CACHE_DISABLE, 0, 0];
+        assert_eq!(mapping_pat_index(entries), Some(6));
+
+        entries = [PAGE_PRESENT, PAGE_PRESENT, PAGE_PRESENT | PAGE_LARGE | PAGE_PAT_LARGE | PAGE_WRITE_THROUGH, 0];
+        assert_eq!(mapping_pat_index(entries), Some(5));
+    }
+
+    #[test]
+    fn missing_mapping_has_no_pat_index() {
+        use super::{mapping_pat_index, PAGE_PRESENT};
+        assert_eq!(mapping_pat_index([PAGE_PRESENT, PAGE_PRESENT, 0, 0]), None);
+        assert_eq!(mapping_pat_index([0, PAGE_PRESENT, PAGE_PRESENT, PAGE_PRESENT]), None);
+    }
+
+    #[test]
+    fn strided_range_end_is_bounded_to_each_row() {
+        assert_eq!(strided_range_end_offset(64, 8, 16, 3), Some(152));
+        assert_eq!(strided_range_end_offset(64, 48, 16, 1), Some(64));
+        assert_eq!(strided_range_end_offset(64, 49, 16, 1), None);
+        assert_eq!(strided_range_end_offset(64, 0, 65, 2), None);
+    }
+
+    #[test]
+    fn strided_range_end_rejects_arithmetic_overflow() {
+        assert_eq!(
+            strided_range_end_offset(usize::MAX, 0, 1, usize::MAX),
+            None
+        );
+        assert_eq!(
+            strided_range_end_offset(usize::MAX, usize::MAX, 1, 1),
+            None
+        );
+    }
+
+    #[test]
+    fn validates_only_pages_intersecting_damaged_rows() {
+        let mut checked = alloc::vec::Vec::new();
+        assert!(strided_range_pages_accessible(
+            0x1000,
+            0x2000,
+            0,
+            4,
+            2,
+            |page| {
+                checked.push(page);
+                true
+            },
+        ));
+        assert_eq!(checked, [0x1000, 0x3000]);
+    }
+
+    #[test]
+    fn checks_a_shared_page_only_once_and_rejects_an_inaccessible_page() {
+        let mut checked = alloc::vec::Vec::new();
+        assert!(!strided_range_pages_accessible(
+            0x1FF0,
+            24,
+            0,
+            24,
+            2,
+            |page| {
+                checked.push(page);
+                page != 0x2000
+            },
+        ));
+        assert_eq!(checked, [0x1000, 0x2000]);
+    }
+
+    #[test]
+    fn rejects_rows_that_extend_beyond_the_stride() {
+        assert!(!strided_range_pages_accessible(
+            0x1000,
+            PAGE_SIZE as usize,
+            PAGE_SIZE as usize - 4,
+            8,
+            2,
+            |_| true,
+        ));
     }
 }

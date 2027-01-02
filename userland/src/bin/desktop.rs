@@ -14,22 +14,123 @@ use shinu_userland::terminal::{ClipboardBroker, TERMINAL_CLIPBOARD_MAX_BYTES};
 use shinu_userland::{
     IPC_RECEIVE_NONBLOCK, SHM_RIGHT_READ, STDERR, WAIT_ANY_CHILD, WAIT_ANY_INPUT, WAIT_ANY_IPC,
     WindowId, WindowManager, WindowMessage, WindowMessageKind, WindowRect, display_info,
-    ipc_receive, ipc_send, shm_close, shm_create, shm_grant, shm_map, shm_revoke, shm_unmap,
+    display_perf_counters, high_resolution_clock_available, ipc_receive, ipc_send,
+    performance_counter_micros, shm_close, shm_create, shm_grant, shm_map, shm_revoke, shm_unmap,
     uptime_millis, wait, wait_any, wait_nonblocking, write_all,
 };
 
 static PERF_RENDER_CALLS: AtomicU64 = AtomicU64::new(0);
 static PERF_RENDERED_FRAMES: AtomicU64 = AtomicU64::new(0);
 static PERF_NO_DAMAGE: AtomicU64 = AtomicU64::new(0);
-static PERF_RENDER_MS: AtomicU64 = AtomicU64::new(0);
+static PERF_RENDER_US: AtomicU64 = AtomicU64::new(0);
 static PERF_PRESENT_CALLS: AtomicU64 = AtomicU64::new(0);
-static PERF_PRESENT_MS: AtomicU64 = AtomicU64::new(0);
+static PERF_PRESENT_US: AtomicU64 = AtomicU64::new(0);
 static PERF_PRESENT_ERRORS: AtomicU64 = AtomicU64::new(0);
 static PERF_DAMAGE_PIXELS: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_INPUT_PIXELS: AtomicU64 = AtomicU64::new(0);
 static PERF_IPC_MESSAGES: AtomicU64 = AtomicU64::new(0);
+static PERF_IPC_RENDER_REQUESTS: AtomicU64 = AtomicU64::new(0);
+static PERF_IPC_RENDER_BATCHES: AtomicU64 = AtomicU64::new(0);
 static PERF_INPUT_EVENTS: AtomicU64 = AtomicU64::new(0);
-static PERF_WAIT_MS: AtomicU64 = AtomicU64::new(0);
-static PERF_ACTIVE_MS: AtomicU64 = AtomicU64::new(0);
+static PERF_POINTER_MOTION_COALESCED: AtomicU64 = AtomicU64::new(0);
+static PERF_WAIT_US: AtomicU64 = AtomicU64::new(0);
+static PERF_ACTIVE_US: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_REGIONS: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_INPUT_REGIONS: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_OVERFLOWS: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_PLAN_TILES: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_PLAN_SKIPPED_TILES: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_PLAN_FULL_TILE: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_PLAN_REGIONS: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_PLAN_US: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_PLAN_MIN_US: AtomicU64 = AtomicU64::new(u64::MAX);
+static PERF_DAMAGE_PLAN_MAX_US: AtomicU64 = AtomicU64::new(0);
+static PERF_DAMAGE_US: AtomicU64 = AtomicU64::new(0);
+static PERF_PLAN_US: AtomicU64 = AtomicU64::new(0);
+static PERF_PLAN_REBUILD_US: AtomicU64 = AtomicU64::new(0);
+static PERF_PLAN_REBUILDS: AtomicU64 = AtomicU64::new(0);
+static PERF_COMPOSITOR_US: AtomicU64 = AtomicU64::new(0);
+static PERF_CURSOR_US: AtomicU64 = AtomicU64::new(0);
+static PERF_COMPOSITOR_WINDOWS_EXAMINED: AtomicU64 = AtomicU64::new(0);
+static PERF_COMPOSITOR_DAMAGE_CANDIDATES: AtomicU64 = AtomicU64::new(0);
+static PERF_COMPOSITOR_OCCLUDED_CANDIDATES: AtomicU64 = AtomicU64::new(0);
+static PERF_COMPOSITOR_VISIBLE_FRAGMENTS_TESTED: AtomicU64 = AtomicU64::new(0);
+static PERF_COMPOSITOR_COPIED_PIXELS: AtomicU64 = AtomicU64::new(0);
+static PERF_COMPOSITOR_TEXT_GLYPHS: AtomicU64 = AtomicU64::new(0);
+static PERF_COMPOSITOR_TEXT_PIXELS: AtomicU64 = AtomicU64::new(0);
+static PERF_COMPOSITOR_TEXT_US: AtomicU64 = AtomicU64::new(0);
+static PERF_COMPOSITOR_TEXT_CALLS: AtomicU64 = AtomicU64::new(0);
+static PERF_BULK_COPY_OPS: AtomicU64 = AtomicU64::new(0);
+static PERF_BULK_COPY_PIXELS: AtomicU64 = AtomicU64::new(0);
+static PERF_BULK_FILL_OPS: AtomicU64 = AtomicU64::new(0);
+static PERF_BULK_FILL_PIXELS: AtomicU64 = AtomicU64::new(0);
+static PERF_LINE_OPS: AtomicU64 = AtomicU64::new(0);
+static PERF_LINE_PIXELS: AtomicU64 = AtomicU64::new(0);
+static PERF_PRESENT_BYTES: AtomicU64 = AtomicU64::new(0);
+static PERF_LAST_FRAME_US: AtomicU64 = AtomicU64::new(0);
+static PERF_LAST_INPUT_US: AtomicU64 = AtomicU64::new(0);
+
+const CURSOR_WIDTH: u32 = 12;
+const CURSOR_HEIGHT: u32 = 14;
+
+const PERF_HISTOGRAM_LIMITS_US: [u64; 16] = [
+    50, 100, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000, 33_000, 66_000, 100_000, 250_000,
+    500_000, 1_000_000, 1_000_000,
+];
+
+struct PerfHistogram {
+    buckets: [AtomicU64; 16],
+}
+
+impl PerfHistogram {
+    const fn new() -> Self {
+        Self {
+            buckets: [const { AtomicU64::new(0) }; 16],
+        }
+    }
+
+    fn record(&self, value_us: u64) {
+        let index = PERF_HISTOGRAM_LIMITS_US
+            .iter()
+            .position(|limit| value_us <= *limit)
+            .unwrap_or(PERF_HISTOGRAM_LIMITS_US.len() - 1);
+        self.buckets[index].fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn take_counts(&self) -> ([u64; 16], u64) {
+        let mut counts = [0u64; 16];
+        let mut total = 0u64;
+        for (index, bucket) in self.buckets.iter().enumerate() {
+            counts[index] = bucket.swap(0, Ordering::Relaxed);
+            total = total.saturating_add(counts[index]);
+        }
+        (counts, total)
+    }
+
+    // Return the inclusive upper bound for a percentile bucket. The final
+    // bucket is open-ended (>1 s), represented by its 1 s lower bound.
+    fn percentile_bucket(counts: &[u64; 16], total: u64, percent: u64) -> (u64, bool) {
+        if total == 0 {
+            return (0, false);
+        }
+        let rank = total.saturating_mul(percent).saturating_add(99) / 100;
+        let mut cumulative = 0u64;
+        for (index, count) in counts.iter().enumerate() {
+            cumulative = cumulative.saturating_add(*count);
+            if cumulative >= rank.max(1) {
+                return (
+                    PERF_HISTOGRAM_LIMITS_US[index],
+                    index == PERF_HISTOGRAM_LIMITS_US.len() - 1,
+                );
+            }
+        }
+        (1_000_000, true)
+    }
+}
+
+static PERF_FRAME_INTERVALS: PerfHistogram = PerfHistogram::new();
+static PERF_FRAME_LATENCIES: PerfHistogram = PerfHistogram::new();
+static PERF_INPUT_LATENCIES: PerfHistogram = PerfHistogram::new();
 static PERF_LOOP_COUNT: AtomicU64 = AtomicU64::new(0);
 
 fn write_i32(value: i32) {
@@ -51,14 +152,14 @@ fn write_i32(value: i32) {
 }
 
 struct PerfLine {
-    bytes: [u8; 384],
+    bytes: [u8; 768],
     len: usize,
 }
 
 impl PerfLine {
     fn new() -> Self {
         Self {
-            bytes: [0; 384],
+            bytes: [0; 768],
             len: 0,
         }
     }
@@ -83,6 +184,34 @@ impl PerfLine {
             }
         }
         self.push(&digits[cursor..]);
+    }
+}
+
+struct PerfReport {
+    bytes: [u8; 4096],
+    len: usize,
+}
+
+impl PerfReport {
+    fn new() -> Self {
+        Self {
+            bytes: [0; 4096],
+            len: 0,
+        }
+    }
+
+    fn push_line(&mut self, mut line: PerfLine) {
+        line.push(b"\n");
+        let available = self.bytes.len().saturating_sub(self.len);
+        let count = line.len.min(available);
+        self.bytes[self.len..self.len + count].copy_from_slice(&line.bytes[..count]);
+        self.len += count;
+    }
+
+    fn flush(self) {
+        // One write avoids seven separate kernel-console mirror presentations
+        // for every once-per-second performance report.
+        let _ = write_all(STDERR, &self.bytes[..self.len]);
     }
 }
 
@@ -126,6 +255,7 @@ struct OutputTile {
     surface: Surface,
     origin_x: u32,
     origin_y: u32,
+    pending_present: bool,
 }
 
 struct DesktopOutput {
@@ -187,6 +317,7 @@ impl DesktopOutput {
                     surface,
                     origin_x,
                     origin_y,
+                    pending_present: false,
                 });
                 index += 1;
             }
@@ -278,7 +409,9 @@ fn flush_pending_frame_acks(
         .iter()
         .flatten()
         .any(|client| client.pending_frame_ack.is_some());
-    if frame_pending && !render(manager, surface, cursor) {
+    let has_damage = manager.pending_damage_overflowed()
+        || manager.pending_damage_regions().iter().any(Option::is_some);
+    if frame_pending && has_damage && !render(manager, surface, cursor) {
         for client in clients.iter_mut().flatten() {
             flush_pending_non_frame_replies(client);
         }
@@ -429,19 +562,41 @@ fn read_u32(payload: &[u8; 32], offset: usize) -> u32 {
 }
 
 fn draw_cursor(surface: &mut Surface, x: i32, y: i32) {
-    let canvas = surface.canvas_mut();
-    for row in 0..13 {
-        canvas.fill_rect(x + row / 3, y + row, 2, 1, 0x00FF_FFFF);
-    }
-    canvas.fill_rect(x + 4, y + 8, 5, 2, 0x00FF_FFFF);
-    canvas.fill_rect(x + 6, y + 10, 4, 2, 0x00FF_FFFF);
+    shinu_userland::graphics::draw_pointer_cursor(surface.canvas_mut(), x, y);
+}
+
+fn cursor_intersects_damage(cursor: (i32, i32), damage: WindowRect) -> bool {
+    let cursor_left = i64::from(cursor.0);
+    let cursor_top = i64::from(cursor.1);
+    let cursor_right = cursor_left + i64::from(CURSOR_WIDTH);
+    let cursor_bottom = cursor_top + i64::from(CURSOR_HEIGHT);
+    let damage_left = i64::from(damage.x);
+    let damage_top = i64::from(damage.y);
+    let damage_right = damage_left + i64::from(damage.width);
+    let damage_bottom = damage_top + i64::from(damage.height);
+
+    damage_left < cursor_right
+        && cursor_left < damage_right
+        && damage_top < cursor_bottom
+        && cursor_top < damage_bottom
+}
+
+/// Returns whether a render request can change the visible output.
+/// Scene mutations must already have invalidated their old/new visual bounds;
+/// cursor movement is tracked separately because it is composed by this loop.
+fn has_pending_visual_work(
+    manager: &WindowManager,
+    output: &DesktopOutput,
+    cursor: (i32, i32),
+) -> bool {
+    output.last_cursor != Some(cursor)
+        || manager.pending_damage_overflowed()
+        || manager.pending_damage_regions().iter().any(Option::is_some)
 }
 
 fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32, i32)) -> bool {
     PERF_RENDER_CALLS.fetch_add(1, Ordering::Relaxed);
-    let render_started = uptime_millis();
-    const CURSOR_WIDTH: u32 = 12;
-    const CURSOR_HEIGHT: u32 = 14;
+    let render_started = performance_counter_micros();
     let cursor_rect = |position: (i32, i32)| WindowRect {
         x: position.0,
         y: position.1,
@@ -490,23 +645,111 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
         _ => {}
     }
 
+    let plan_started = performance_counter_micros();
+    let plan_rebuilt = manager.prepare_render_plan();
+    let plan_finished = performance_counter_micros();
+    let plan_elapsed = plan_finished.saturating_sub(plan_started);
+    if plan_rebuilt {
+        PERF_PLAN_REBUILDS.fetch_add(1, Ordering::Relaxed);
+        PERF_PLAN_REBUILD_US.fetch_add(plan_elapsed, Ordering::Relaxed);
+    }
+    PERF_PLAN_US.fetch_add(plan_elapsed, Ordering::Relaxed);
+    let damage_overflowed = manager.pending_damage_overflowed();
     let damages = manager.pending_damage_regions();
-    if damages.iter().all(Option::is_none) {
+    PERF_DAMAGE_INPUT_REGIONS.fetch_add(damages.iter().flatten().count() as u64, Ordering::Relaxed);
+    if damage_overflowed {
+        PERF_DAMAGE_OVERFLOWS.fetch_add(1, Ordering::Relaxed);
+    }
+    let damage_finished = performance_counter_micros();
+    // Damage bookkeeping excludes render-plan preparation so the phase
+    // counters are additive rather than overlapping.
+    let damage_elapsed = plan_started
+        .saturating_sub(render_started)
+        .saturating_add(damage_finished.saturating_sub(plan_finished));
+    PERF_DAMAGE_US.fetch_add(damage_elapsed, Ordering::Relaxed);
+    if !damage_overflowed && damages.iter().all(Option::is_none) {
         PERF_NO_DAMAGE.fetch_add(1, Ordering::Relaxed);
+        // No frame was presented, so an input event from this batch must not
+        // leak into the latency sample for a later, unrelated frame.
+        PERF_LAST_INPUT_US.swap(0, Ordering::Relaxed);
+        PERF_RENDER_US.fetch_add(
+            performance_counter_micros().saturating_sub(render_started),
+            Ordering::Relaxed,
+        );
         return true;
     }
     for tile in output.tiles.iter_mut().flatten() {
         let origin_x = tile.origin_x as i32;
         let origin_y = tile.origin_y as i32;
-        for damage in damages.iter().flatten().copied() {
-            let Some(clipped) = manager.composite_region_damage(
-                tile.surface.canvas_mut(),
-                origin_x,
-                origin_y,
-                damage,
-            ) else {
-                continue;
+        let mut tile_has_damage = false;
+        let mut tile_damages = damages;
+        let tile_bounds = WindowRect {
+            x: origin_x,
+            y: origin_y,
+            width: tile.surface.canvas().width().min(u32::MAX as usize) as u32,
+            height: tile.surface.canvas().height().min(u32::MAX as usize) as u32,
+        };
+        tile.pending_present = false;
+        if !damage_overflowed && !manager.output_damage_intersects_tile(&tile_damages, tile_bounds)
+        {
+            // No pixels in this output surface can change. Avoid the exact
+            // union sweep, scene traversal, cursor work, and present setup.
+            PERF_DAMAGE_PLAN_SKIPPED_TILES.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+        if damage_overflowed {
+            // A region-list overflow is represented as a full-tile repaint.
+            // This is the only safe fallback when an aggregate rectangle
+            // cannot be represented without losing invalidated coordinates.
+            tile_damages = [None; 16];
+            tile_damages[0] = Some(tile_bounds);
+            PERF_DAMAGE_PIXELS.fetch_add(
+                u64::from(tile_bounds.width) * u64::from(tile_bounds.height),
+                Ordering::Relaxed,
+            );
+        } else {
+            // Dense multi-region damage can cost less as one tile traversal.
+            // The planner uses exact clipped union coverage and fixed storage.
+            let planner_started = performance_counter_micros();
+            let plan = manager.plan_output_damage(&tile_damages, tile_bounds);
+            PERF_DAMAGE_PLAN_TILES.fetch_add(1, Ordering::Relaxed);
+            PERF_DAMAGE_INPUT_PIXELS.fetch_add(plan.input_pixels, Ordering::Relaxed);
+            let planned_pixels = if plan.promoted_to_full_tile {
+                u64::from(tile_bounds.width) * u64::from(tile_bounds.height)
+            } else {
+                plan.input_pixels
             };
+            PERF_DAMAGE_PIXELS.fetch_add(planned_pixels, Ordering::Relaxed);
+            let planner_elapsed_us = performance_counter_micros().saturating_sub(planner_started);
+            PERF_DAMAGE_PLAN_US.fetch_add(planner_elapsed_us, Ordering::Relaxed);
+            PERF_DAMAGE_PLAN_MIN_US.fetch_min(planner_elapsed_us, Ordering::Relaxed);
+            PERF_DAMAGE_PLAN_MAX_US.fetch_max(planner_elapsed_us, Ordering::Relaxed);
+            if plan.promoted_to_full_tile {
+                PERF_DAMAGE_PLAN_FULL_TILE.fetch_add(1, Ordering::Relaxed);
+            } else if plan.input_region_count != 0 {
+                PERF_DAMAGE_PLAN_REGIONS.fetch_add(1, Ordering::Relaxed);
+            }
+            tile_damages = plan.regions;
+        }
+        #[cfg(feature = "qemu-self-test")]
+        tile.surface
+            .canvas_mut()
+            .reset_render_stats_with_text_timing();
+        #[cfg(not(feature = "qemu-self-test"))]
+        tile.surface.canvas_mut().reset_render_stats();
+        let compositor_started = performance_counter_micros();
+        let clipped_damages = manager.composite_prepared_damage_regions(
+            tile.surface.canvas_mut(),
+            origin_x,
+            origin_y,
+            &tile_damages,
+        );
+        PERF_COMPOSITOR_US.fetch_add(
+            performance_counter_micros().saturating_sub(compositor_started),
+            Ordering::Relaxed,
+        );
+        for clipped in clipped_damages.into_iter().flatten() {
+            tile_has_damage = true;
 
             let local_x = clipped.x.saturating_sub(origin_x);
             let local_y = clipped.y.saturating_sub(origin_y);
@@ -516,32 +759,94 @@ fn render(manager: &mut WindowManager, output: &mut DesktopOutput, cursor: (i32,
                 clipped.width,
                 clipped.height,
             );
-            draw_cursor(
-                &mut tile.surface,
-                cursor.0.saturating_sub(origin_x),
-                cursor.1.saturating_sub(origin_y),
-            );
-            tile.surface.canvas_mut().reset_clip();
-            let present_started = uptime_millis();
-            let present_result = tile.surface.present();
-            let present_elapsed = uptime_millis().saturating_sub(present_started);
-            PERF_PRESENT_CALLS.fetch_add(1, Ordering::Relaxed);
-            PERF_PRESENT_MS.fetch_add(present_elapsed, Ordering::Relaxed);
-            let clipped_pixels = u64::from(clipped.width) * u64::from(clipped.height);
-            PERF_DAMAGE_PIXELS.fetch_add(clipped_pixels, Ordering::Relaxed);
-            if present_result.is_err() {
-                PERF_PRESENT_ERRORS.fetch_add(1, Ordering::Relaxed);
-                return false;
+            if cursor_intersects_damage(cursor, clipped) {
+                let cursor_started = performance_counter_micros();
+                draw_cursor(
+                    &mut tile.surface,
+                    cursor.0.saturating_sub(origin_x),
+                    cursor.1.saturating_sub(origin_y),
+                );
+                PERF_CURSOR_US.fetch_add(
+                    performance_counter_micros().saturating_sub(cursor_started),
+                    Ordering::Relaxed,
+                );
             }
+            tile.surface.canvas_mut().reset_clip();
+            PERF_DAMAGE_REGIONS.fetch_add(1, Ordering::Relaxed);
+        }
+        let raster_stats = tile.surface.canvas_mut().take_render_stats();
+        PERF_BULK_COPY_OPS.fetch_add(raster_stats.copy_ops, Ordering::Relaxed);
+        PERF_BULK_COPY_PIXELS.fetch_add(raster_stats.copy_pixels, Ordering::Relaxed);
+        PERF_BULK_FILL_OPS.fetch_add(raster_stats.fill_ops, Ordering::Relaxed);
+        PERF_BULK_FILL_PIXELS.fetch_add(raster_stats.fill_pixels, Ordering::Relaxed);
+        PERF_LINE_OPS.fetch_add(raster_stats.line_ops, Ordering::Relaxed);
+        PERF_LINE_PIXELS.fetch_add(raster_stats.line_pixels, Ordering::Relaxed);
+        PERF_COMPOSITOR_TEXT_GLYPHS.fetch_add(raster_stats.text_glyphs, Ordering::Relaxed);
+        PERF_COMPOSITOR_TEXT_PIXELS.fetch_add(raster_stats.text_pixels, Ordering::Relaxed);
+        PERF_COMPOSITOR_TEXT_US.fetch_add(raster_stats.text_render_us, Ordering::Relaxed);
+        PERF_COMPOSITOR_TEXT_CALLS.fetch_add(raster_stats.text_render_calls, Ordering::Relaxed);
+
+        // Compose every tile before submitting any of them. The display ABI
+        // still commits each bounded surface synchronously, but no tile is
+        // presented while another tile is still being rendered for this frame.
+        tile.pending_present = tile_has_damage;
+    }
+
+    let composition_stats = manager.take_composition_stats();
+    PERF_COMPOSITOR_WINDOWS_EXAMINED
+        .fetch_add(composition_stats.windows_examined, Ordering::Relaxed);
+    PERF_COMPOSITOR_DAMAGE_CANDIDATES
+        .fetch_add(composition_stats.damage_candidates, Ordering::Relaxed);
+    PERF_COMPOSITOR_OCCLUDED_CANDIDATES
+        .fetch_add(composition_stats.occluded_candidates, Ordering::Relaxed);
+    PERF_COMPOSITOR_VISIBLE_FRAGMENTS_TESTED.fetch_add(
+        composition_stats.visible_fragments_tested,
+        Ordering::Relaxed,
+    );
+    PERF_COMPOSITOR_COPIED_PIXELS.fetch_add(composition_stats.copied_pixels, Ordering::Relaxed);
+
+    // Presentation is a distinct frame phase. Keep every tile's retained
+    // output buffer stable until all composition work for the frame is done.
+    for tile in output.tiles.iter_mut().flatten() {
+        if !tile.pending_present {
+            continue;
+        }
+        tile.pending_present = false;
+        PERF_PRESENT_BYTES.fetch_add(tile.surface.pending_damage_bytes(), Ordering::Relaxed);
+        let present_started = performance_counter_micros();
+        let present_result = tile.surface.present();
+        let present_elapsed = performance_counter_micros().saturating_sub(present_started);
+        PERF_PRESENT_CALLS.fetch_add(1, Ordering::Relaxed);
+        PERF_PRESENT_US.fetch_add(present_elapsed, Ordering::Relaxed);
+        if present_result.is_err() {
+            PERF_PRESENT_ERRORS.fetch_add(1, Ordering::Relaxed);
+            PERF_RENDER_US.fetch_add(
+                performance_counter_micros().saturating_sub(render_started),
+                Ordering::Relaxed,
+            );
+            return false;
         }
     }
     manager.clear_damage();
     output.last_cursor = Some(cursor);
     PERF_RENDERED_FRAMES.fetch_add(1, Ordering::Relaxed);
-    PERF_RENDER_MS.fetch_add(
-        uptime_millis().saturating_sub(render_started),
+    let frame_completed_us = performance_counter_micros();
+    PERF_RENDER_US.fetch_add(
+        frame_completed_us.saturating_sub(render_started),
         Ordering::Relaxed,
     );
+    PERF_FRAME_LATENCIES.record(frame_completed_us.saturating_sub(render_started));
+    let previous_frame_us = PERF_LAST_FRAME_US.swap(frame_completed_us, Ordering::Relaxed);
+    if previous_frame_us != 0 {
+        PERF_FRAME_INTERVALS.record(frame_completed_us.saturating_sub(previous_frame_us));
+    }
+    let input_started_us = PERF_LAST_INPUT_US.swap(0, Ordering::Relaxed);
+    let input_latency_us = frame_completed_us.saturating_sub(input_started_us);
+    if input_started_us != 0 {
+        // Keep slow samples in the open-ended bucket; report-boundary and
+        // no-damage resets prevent stale input timestamps from leaking here.
+        PERF_INPUT_LATENCIES.record(input_latency_us);
+    }
     true
 }
 
@@ -555,6 +860,8 @@ fn client_index(
     })
 }
 
+// Returns true when this message leaves visual damage for the caller to compose
+// once after the current IPC, input, and child-notification batch is drained.
 fn handle_message(
     bytes: &[u8; 64],
     sender: u64,
@@ -567,6 +874,7 @@ fn handle_message(
     clipboard: &mut ClipboardBroker,
     session_id: u64,
     preferred_focus_pid: u64,
+    resize_composed_pending: &mut bool,
 ) -> bool {
     let message = unsafe { (bytes.as_ptr() as *const WindowMessage).read_unaligned() };
     if !message.header_valid() {
@@ -714,7 +1022,8 @@ fn handle_message(
         }
         #[cfg(feature = "qemu-self-test")]
         let _ = write_all(STDERR, b"SHINU_DESK03_WINDOW_READY\n");
-        return true;
+        // Creation must present before the synchronous initial-frame ACK.
+        return false;
     }
 
     let Some(slot) = client_index(clients, sender, message.window_id) else {
@@ -733,15 +1042,15 @@ fn handle_message(
     }
 
     if message.kind == WindowMessageKind::FrameAckPoll as u16 {
-        if clients[slot].is_some_and(|client| client.pending_frame_ack.is_some())
-            && !render(manager, surface, cursor)
-        {
-            flush_pending_non_frame_replies(clients[slot].as_mut().unwrap());
-            return false;
-        }
         let close_pending = {
             let client = clients[slot].as_mut().unwrap();
-            flush_pending_client_replies(client);
+            // Frame ACKs are flushed after the current IPC/input batch has
+            // reached its final scene state. Do not render from an individual
+            // poll while more client updates may still be queued.
+            flush_pending_non_frame_replies(client);
+            if client.pending_frame_ack.is_none() {
+                flush_pending_client_replies(client);
+            }
             if client.input_overflow && !client.close_pending {
                 let mut snapshot = WindowMessage::empty(WindowMessageKind::Focus);
                 snapshot.window_id = client.id.raw();
@@ -756,7 +1065,7 @@ fn handle_message(
         if close_pending {
             clients[slot] = None;
             send_focus_notifications(manager, clients, manager.focused());
-            return render(manager, surface, cursor);
+            return true;
         }
         return false;
     }
@@ -793,7 +1102,7 @@ fn handle_message(
             clients[slot] = None;
         }
         send_focus_notifications(manager, clients, manager.focused());
-        return render(manager, surface, cursor);
+        return true;
     }
 
     if message.kind == WindowMessageKind::Present as u16 {
@@ -820,10 +1129,9 @@ fn handle_message(
         let current = clients[slot].as_mut().unwrap();
         current.last_sequence = message.sequence;
         current.pending_frame_ack = Some(message.sequence);
-        if !render(manager, surface, cursor) {
-            return false;
-        }
-        flush_pending_client_replies(current);
+        // The shared pixels have been copied into the manager-owned window
+        // buffer. Defer composition and ACK until the event loop drains the
+        // current IPC/input batch, so multiple clients contribute one frame.
         return true;
     }
 
@@ -920,14 +1228,8 @@ fn handle_message(
         if send_ack(sender, active.id, message.sequence) < 0 {
             clients[slot].as_mut().unwrap().pending_frame_ack = Some(message.sequence);
         }
-        let rendered = render(manager, surface, cursor);
-        #[cfg(feature = "qemu-self-test")]
-        if rendered {
-            // The test waits for this after the geometry marker. The marker is
-            // emitted only after the new outer frame reached the display surface.
-            let _ = write_all(STDERR, b"SHINU_DESK03_RESIZE_COMPOSED\\n");
-        }
-        return rendered;
+        *resize_composed_pending = true;
+        return true;
     }
 
     if message.kind == WindowMessageKind::SetTitle as u16 {
@@ -975,6 +1277,9 @@ fn handle_message(
             .copy_from_slice(&message.payload[2..2 + chunk_length]);
         client.pending_title_received = (offset + chunk_length) as u8;
         if client.pending_title_received as usize == title_length {
+            let title_changed = manager
+                .title(active.id)
+                .is_ok_and(|current| current.as_bytes() != &client.pending_title[..title_length]);
             if manager
                 .set_title_for_process(sender, active.id, &client.pending_title[..title_length])
                 .is_err()
@@ -990,9 +1295,9 @@ fn handle_message(
             client.pending_title_length = 0;
             client.pending_title_received = 0;
             client.pending_title.fill(0);
-            return render(manager, surface, cursor);
+            return title_changed;
         }
-        return true;
+        return false;
     }
 
     if message.kind == WindowMessageKind::ClipboardSet as u16 {
@@ -1038,7 +1343,7 @@ fn handle_message(
         ack.sequence = message.sequence;
         ack.payload[0..8].copy_from_slice(&generation.to_le_bytes());
         send_or_queue_client_reply(clients[slot].as_mut().unwrap(), ack, None);
-        return true;
+        return false;
     }
 
     if message.kind == WindowMessageKind::ClipboardGet as u16 {
@@ -1084,7 +1389,7 @@ fn handle_message(
             .copy_from_slice(&(if token == 0 { 0u32 } else { text.len() as u32 }).to_le_bytes());
         data.payload[12..20].copy_from_slice(&generation.to_le_bytes());
         send_or_queue_client_reply(clients[slot].as_mut().unwrap(), data, retained_handle);
-        return true;
+        return false;
     }
     false
 }
@@ -1111,6 +1416,37 @@ fn forward_pointer_event(
     };
     if let Some(client) = clients[slot].as_mut() {
         send_client_input(client, event, manager.focused() == Some(id));
+    }
+}
+
+fn queue_pointer_motion(
+    pending: &mut Option<(WindowId, InputEvent)>,
+    manager: &WindowManager,
+    clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+    id: WindowId,
+    mut event: InputEvent,
+) {
+    if let Some((pending_id, pending_event)) = pending.take() {
+        if pending_id != id {
+            forward_pointer_event(manager, clients, pending_id, pending_event);
+        } else {
+            // Preserve accumulated relative motion while retaining the final
+            // absolute position, buttons, modifiers, and sequence number.
+            event.delta_x = pending_event.delta_x.saturating_add(event.delta_x);
+            event.delta_y = pending_event.delta_y.saturating_add(event.delta_y);
+            PERF_POINTER_MOTION_COALESCED.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    *pending = Some((id, event));
+}
+
+fn flush_pointer_motion(
+    pending: &mut Option<(WindowId, InputEvent)>,
+    manager: &WindowManager,
+    clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
+) {
+    if let Some((id, event)) = pending.take() {
+        forward_pointer_event(manager, clients, id, event);
     }
 }
 
@@ -1164,16 +1500,18 @@ fn start_client(path: &[u8], name: &'static [u8], server_pid: u64) -> i64 {
     shinu_userland::spawn(path, &argv)
 }
 
+// Removes a dead client's retained state without presenting immediately. The
+// event loop folds this invalidation into its single end-of-batch composition.
 fn cleanup_process(
     process_id: u64,
     clients: &mut [Option<ClientWindow>; shinu_userland::window::MAX_WINDOWS_PER_SESSION],
     manager: &mut WindowManager,
-    surface: &mut DesktopOutput,
-    cursor: (i32, i32),
-) {
+) -> bool {
+    let mut changed = false;
     for slot in 0..clients.len() {
         if clients[slot].is_some_and(|client| client.process_id == process_id) {
             if let Some(client) = clients[slot].take() {
+                changed = true;
                 if let Some(reply) = client.pending_clipboard_reply {
                     if let Some(handle) = reply.close_handle {
                         let _ = shm_revoke(handle);
@@ -1186,9 +1524,9 @@ fn cleanup_process(
             }
         }
     }
-    let _ = manager.close_process(process_id);
+    changed |= manager.close_process(process_id) != Ok(0);
     send_focus_notifications(manager, clients, manager.focused());
-    let _ = render(manager, surface, cursor);
+    changed
 }
 
 fn run() -> i64 {
@@ -1269,26 +1607,51 @@ fn run() -> i64 {
     PERF_RENDER_CALLS.store(0, Ordering::Relaxed);
     PERF_RENDERED_FRAMES.store(0, Ordering::Relaxed);
     PERF_NO_DAMAGE.store(0, Ordering::Relaxed);
-    PERF_RENDER_MS.store(0, Ordering::Relaxed);
+    PERF_RENDER_US.store(0, Ordering::Relaxed);
     PERF_PRESENT_CALLS.store(0, Ordering::Relaxed);
-    PERF_PRESENT_MS.store(0, Ordering::Relaxed);
+    PERF_PRESENT_US.store(0, Ordering::Relaxed);
     PERF_PRESENT_ERRORS.store(0, Ordering::Relaxed);
     PERF_DAMAGE_PIXELS.store(0, Ordering::Relaxed);
+    PERF_DAMAGE_INPUT_PIXELS.store(0, Ordering::Relaxed);
+    PERF_DAMAGE_PLAN_TILES.store(0, Ordering::Relaxed);
+    PERF_DAMAGE_PLAN_SKIPPED_TILES.store(0, Ordering::Relaxed);
+    PERF_DAMAGE_PLAN_FULL_TILE.store(0, Ordering::Relaxed);
+    PERF_DAMAGE_PLAN_REGIONS.store(0, Ordering::Relaxed);
+    PERF_DAMAGE_PLAN_US.store(0, Ordering::Relaxed);
     PERF_IPC_MESSAGES.store(0, Ordering::Relaxed);
+    PERF_IPC_RENDER_REQUESTS.store(0, Ordering::Relaxed);
+    PERF_IPC_RENDER_BATCHES.store(0, Ordering::Relaxed);
     PERF_INPUT_EVENTS.store(0, Ordering::Relaxed);
-    PERF_WAIT_MS.store(0, Ordering::Relaxed);
-    PERF_ACTIVE_MS.store(0, Ordering::Relaxed);
+    PERF_POINTER_MOTION_COALESCED.store(0, Ordering::Relaxed);
+    PERF_WAIT_US.store(0, Ordering::Relaxed);
+    PERF_ACTIVE_US.store(0, Ordering::Relaxed);
+    PERF_DAMAGE_REGIONS.store(0, Ordering::Relaxed);
+    PERF_DAMAGE_US.store(0, Ordering::Relaxed);
+    PERF_COMPOSITOR_US.store(0, Ordering::Relaxed);
+    PERF_CURSOR_US.store(0, Ordering::Relaxed);
+    PERF_BULK_COPY_OPS.store(0, Ordering::Relaxed);
+    PERF_BULK_COPY_PIXELS.store(0, Ordering::Relaxed);
+    PERF_BULK_FILL_OPS.store(0, Ordering::Relaxed);
+    PERF_BULK_FILL_PIXELS.store(0, Ordering::Relaxed);
+    PERF_PRESENT_BYTES.store(0, Ordering::Relaxed);
+    PERF_LAST_FRAME_US.store(0, Ordering::Relaxed);
+    PERF_LAST_INPUT_US.store(0, Ordering::Relaxed);
     PERF_LOOP_COUNT.store(0, Ordering::Relaxed);
+    let clock_resolution_us = if high_resolution_clock_available() {
+        1
+    } else {
+        10_000
+    };
     let mut perf_report_started = uptime_millis();
     #[cfg(feature = "qemu-self-test")]
     let mut wait_any_reported = false;
 
     loop {
-        let loop_started = uptime_millis();
+        let loop_started = performance_counter_micros();
         let wait_started = loop_started;
         let ready = wait_any(WAIT_ANY_IPC | WAIT_ANY_INPUT | WAIT_ANY_CHILD, None);
-        let wait_elapsed = uptime_millis().saturating_sub(wait_started);
-        PERF_WAIT_MS.fetch_add(wait_elapsed, Ordering::Relaxed);
+        let wait_elapsed = performance_counter_micros().saturating_sub(wait_started);
+        PERF_WAIT_US.fetch_add(wait_elapsed, Ordering::Relaxed);
         PERF_LOOP_COUNT.fetch_add(1, Ordering::Relaxed);
         if ready < 0 {
             for child in children {
@@ -1296,7 +1659,7 @@ fn run() -> i64 {
                     let _ = shinu_userland::terminate_child(child);
                     let mut status = 0;
                     let _ = wait(child, &mut status);
-                    cleanup_process(child, &mut clients, &mut manager, &mut surface, cursor);
+                    let _ = cleanup_process(child, &mut clients, &mut manager);
                 }
             }
             // The kernel restores focus to the live parent when this process exits.
@@ -1309,6 +1672,11 @@ fn run() -> i64 {
             wait_any_reported = true;
         }
 
+        // IPC handlers mutate retained scene state and report whether one
+        // composition is needed after the complete IPC/input batch is drained.
+        let mut ipc_needs_render = false;
+        let mut ipc_render_batch_pending = false;
+        let mut resize_composed_pending = false;
         if ready & WAIT_ANY_IPC != 0 {
             loop {
                 let mut bytes = [0u8; 64];
@@ -1322,7 +1690,7 @@ fn run() -> i64 {
                 }
                 if received as usize == bytes.len() {
                     PERF_IPC_MESSAGES.fetch_add(1, Ordering::Relaxed);
-                    let _ = handle_message(
+                    let message_needs_render = handle_message(
                         &bytes,
                         sender,
                         &mut manager,
@@ -1334,7 +1702,13 @@ fn run() -> i64 {
                         &mut clipboard,
                         server_pid as u64,
                         terminal_pid,
+                        &mut resize_composed_pending,
                     );
+                    if message_needs_render {
+                        PERF_IPC_RENDER_REQUESTS.fetch_add(1, Ordering::Relaxed);
+                    }
+                    ipc_needs_render |= message_needs_render;
+                    ipc_render_batch_pending |= message_needs_render;
                 }
             }
         }
@@ -1345,14 +1719,16 @@ fn run() -> i64 {
             // position for this batch so intermediate, never-presented window
             // positions do not accumulate a large damage corridor.
             let mut pending_drag = None;
+            let mut pending_pointer_motion = None;
             loop {
                 let event = match input::read_event(true) {
                     Ok(event) => event,
                     Err(-11) => break,
                     Err(-75) => {
-                        // The kernel discarded an overflowing event prefix.
-                        // Rebuild client key/button state from the authoritative
-                        // snapshot before accepting any later input events.
+                        // Deliver the last motion that survived before the
+                        // dropped prefix, then replace client state from the
+                        // authoritative snapshot. Never replay it afterwards.
+                        flush_pointer_motion(&mut pending_pointer_motion, &manager, &mut clients);
                         send_focus_notifications_with_input_resync(
                             &manager,
                             &mut clients,
@@ -1361,10 +1737,42 @@ fn run() -> i64 {
                         );
                         break;
                     }
-                    Err(error) => return error,
+                    Err(error) => {
+                        flush_pointer_motion(&mut pending_pointer_motion, &manager, &mut clients);
+                        return error;
+                    }
                 };
+                #[cfg(feature = "qemu-self-test")]
+                if event.kind == INPUT_EVENT_KEY && event.key_code == InputKeyCode::Insert as u16 {
+                    // The QEMU performance harness uses Insert as a no-render
+                    // wake so event-driven one-second reports can complete
+                    // without changing the scene or counting test input.
+                    let _ = write_all(STDERR, b"SHINU_DESK03_PERF_WAKE\n");
+                    flush_pointer_motion(&mut pending_pointer_motion, &manager, &mut clients);
+                    continue;
+                }
+                let is_pointer_motion = event.kind == INPUT_EVENT_POINTER
+                    && event.flags & (INPUT_EVENT_PRESSED | INPUT_EVENT_RELEASED) == 0;
+                if !is_pointer_motion {
+                    // Never move a coalesced motion across a key/button edge:
+                    // clients must observe transitions in their original order.
+                    flush_pointer_motion(&mut pending_pointer_motion, &manager, &mut clients);
+                }
                 PERF_INPUT_EVENTS.fetch_add(1, Ordering::Relaxed);
+                // Measure latency from the first event in a drained batch.
+                // Replacing this on every event would hide queue/batch delay
+                // and systematically under-report input-to-present latency.
+                let _ = PERF_LAST_INPUT_US.compare_exchange(
+                    0,
+                    performance_counter_micros(),
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                );
                 if event.kind == INPUT_EVENT_POINTER {
+                    // Button transitions on the desktop background may not
+                    // change scene state, but still provide a no-damage render
+                    // opportunity so the compositor's skip path stays tested.
+                    input_needs_render = true;
                     cursor = (event.pointer_x, event.pointer_y);
                     if event.flags & INPUT_EVENT_RELEASED != 0 && event.buttons == 0 {
                         if let Some(id) = pointer_capture.take() {
@@ -1417,6 +1825,11 @@ fn run() -> i64 {
                                         && event.pointer_y >= resize_top
                                     {
                                         resize_drag = Some((id, rect.x, rect.y));
+                                        #[cfg(feature = "qemu-self-test")]
+                                        let _ = write_all(
+                                            STDERR,
+                                            b"SHINU_DESK03_WINDOW_DRAG_STARTED\n",
+                                        );
                                         drag = None;
                                         pointer_capture = None;
                                     } else if event.pointer_y < title_bottom {
@@ -1425,6 +1838,11 @@ fn run() -> i64 {
                                             rect.x.saturating_sub(event.pointer_x),
                                             rect.y.saturating_sub(event.pointer_y),
                                         ));
+                                        #[cfg(feature = "qemu-self-test")]
+                                        let _ = write_all(
+                                            STDERR,
+                                            b"SHINU_DESK03_WINDOW_DRAG_STARTED\n",
+                                        );
                                         resize_drag = None;
                                         pointer_capture = None;
                                     } else {
@@ -1523,15 +1941,34 @@ fn run() -> i64 {
                                 shinu_userland::window_abi::MIN_WINDOW_HEIGHT,
                                 max_height.max(shinu_userland::window_abi::MIN_WINDOW_HEIGHT),
                             );
-                            resize_target = Some((id, width, height));
+                            if resize_target.replace((id, width, height)).is_some() {
+                                PERF_POINTER_MOTION_COALESCED.fetch_add(1, Ordering::Relaxed);
+                            }
                         } else if let Some((id, offset_x, offset_y)) = drag {
-                            pending_drag = Some((
-                                id,
-                                event.pointer_x.saturating_add(offset_x),
-                                event.pointer_y.saturating_add(offset_y),
-                            ));
+                            if pending_drag
+                                .replace((
+                                    id,
+                                    event.pointer_x.saturating_add(offset_x),
+                                    event.pointer_y.saturating_add(offset_y),
+                                ))
+                                .is_some()
+                            {
+                                PERF_POINTER_MOTION_COALESCED.fetch_add(1, Ordering::Relaxed);
+                            }
                         } else if let Some(id) = pointer_capture {
-                            forward_pointer_event(&manager, &mut clients, id, event);
+                            queue_pointer_motion(
+                                &mut pending_pointer_motion,
+                                &manager,
+                                &mut clients,
+                                id,
+                                event,
+                            );
+                        } else {
+                            flush_pointer_motion(
+                                &mut pending_pointer_motion,
+                                &manager,
+                                &mut clients,
+                            );
                         }
                         input_needs_render = true;
                     } else if drag.is_some() || resize_drag.is_some() {
@@ -1541,7 +1978,19 @@ fn run() -> i64 {
                         let target = pointer_capture
                             .or_else(|| manager.hit_test(event.pointer_x, event.pointer_y));
                         if let Some(id) = target {
-                            forward_pointer_event(&manager, &mut clients, id, event);
+                            queue_pointer_motion(
+                                &mut pending_pointer_motion,
+                                &manager,
+                                &mut clients,
+                                id,
+                                event,
+                            );
+                        } else {
+                            flush_pointer_motion(
+                                &mut pending_pointer_motion,
+                                &manager,
+                                &mut clients,
+                            );
                         }
                         input_needs_render = true;
                     }
@@ -1676,13 +2125,22 @@ fn run() -> i64 {
                     }
                 }
             }
+            flush_pointer_motion(&mut pending_pointer_motion, &manager, &mut clients);
             if let Some((id, x, y)) = pending_drag {
-                let _ = manager.move_clamped(id, x, y, info.width, info.height);
+                if manager
+                    .move_clamped(id, x, y, info.width, info.height)
+                    .is_ok()
+                {
+                    #[cfg(feature = "qemu-self-test")]
+                    if let Ok(rect) = manager.rect(id) {
+                        let _ = write_all(STDERR, b"SHINU_DESK03_WINDOW_DRAG_MOVED X=");
+                        write_i32(rect.x);
+                        let _ = write_all(STDERR, b" Y=");
+                        write_i32(rect.y);
+                        let _ = write_all(STDERR, b"\n");
+                    }
+                }
             }
-        }
-
-        if input_needs_render {
-            let _ = render(&mut manager, &mut surface, cursor);
         }
 
         if ready & WAIT_ANY_CHILD != 0 {
@@ -1696,7 +2154,7 @@ fn run() -> i64 {
                     if status != 0 {
                         exit_status = status;
                     }
-                    cleanup_process(*child, &mut clients, &mut manager, &mut surface, cursor);
+                    ipc_needs_render |= cleanup_process(*child, &mut clients, &mut manager);
                     #[cfg(feature = "qemu-self-test")]
                     {
                         let _ = write_all(STDERR, b"SHINU_DESK03_CLIENT_EXITED\n");
@@ -1706,7 +2164,7 @@ fn run() -> i64 {
                     }
                     *child = 0;
                 } else if result != -11 {
-                    cleanup_process(*child, &mut clients, &mut manager, &mut surface, cursor);
+                    ipc_needs_render |= cleanup_process(*child, &mut clients, &mut manager);
                     *child = 0;
                 }
             }
@@ -1718,30 +2176,123 @@ fn run() -> i64 {
                 return exit_status;
             }
         }
+        if input_needs_render || ipc_needs_render {
+            if ipc_render_batch_pending {
+                PERF_IPC_RENDER_BATCHES.fetch_add(1, Ordering::Relaxed);
+            }
+            if has_pending_visual_work(&manager, &surface, cursor) {
+                let rendered = render(&mut manager, &mut surface, cursor);
+                #[cfg(not(feature = "qemu-self-test"))]
+                let _ = rendered;
+                #[cfg(feature = "qemu-self-test")]
+                if rendered && resize_composed_pending {
+                    // Emit only after the batch's final resized frame reached the
+                    // display surface, even when client/input updates joined it.
+                    let _ = write_all(STDERR, b"SHINU_DESK03_RESIZE_COMPOSED\n");
+                }
+            } else {
+                // Keep the no-damage accounting and latency-boundary semantics
+                // without entering the render planner or compositor.
+                PERF_NO_DAMAGE.fetch_add(1, Ordering::Relaxed);
+                PERF_LAST_INPUT_US.store(0, Ordering::Relaxed);
+            }
+        }
         flush_pending_frame_acks(&mut manager, &mut surface, cursor, &mut clients);
-        let loop_finished = uptime_millis();
-        PERF_ACTIVE_MS.fetch_add(
-            loop_finished
+        let loop_finished_us = performance_counter_micros();
+        PERF_ACTIVE_US.fetch_add(
+            loop_finished_us
                 .saturating_sub(loop_started)
                 .saturating_sub(wait_elapsed),
             Ordering::Relaxed,
         );
+        let loop_finished = uptime_millis();
         if loop_finished.saturating_sub(perf_report_started) >= 1_000 {
             let interval_ms = loop_finished.saturating_sub(perf_report_started);
             let frames = PERF_RENDERED_FRAMES.swap(0, Ordering::Relaxed);
             let render_calls = PERF_RENDER_CALLS.swap(0, Ordering::Relaxed);
             let no_damage = PERF_NO_DAMAGE.swap(0, Ordering::Relaxed);
-            let render_ms = PERF_RENDER_MS.swap(0, Ordering::Relaxed);
+            let render_us = PERF_RENDER_US.swap(0, Ordering::Relaxed);
             let present_calls = PERF_PRESENT_CALLS.swap(0, Ordering::Relaxed);
-            let present_ms = PERF_PRESENT_MS.swap(0, Ordering::Relaxed);
+            let present_us = PERF_PRESENT_US.swap(0, Ordering::Relaxed);
             let present_errors = PERF_PRESENT_ERRORS.swap(0, Ordering::Relaxed);
             let damage_pixels = PERF_DAMAGE_PIXELS.swap(0, Ordering::Relaxed);
+            let damage_input_pixels = PERF_DAMAGE_INPUT_PIXELS.swap(0, Ordering::Relaxed);
             let ipc_messages = PERF_IPC_MESSAGES.swap(0, Ordering::Relaxed);
+            let ipc_render_requests = PERF_IPC_RENDER_REQUESTS.swap(0, Ordering::Relaxed);
+            let ipc_render_batches = PERF_IPC_RENDER_BATCHES.swap(0, Ordering::Relaxed);
             let input_events = PERF_INPUT_EVENTS.swap(0, Ordering::Relaxed);
-            let wait_ms = PERF_WAIT_MS.swap(0, Ordering::Relaxed);
-            let active_ms = PERF_ACTIVE_MS.swap(0, Ordering::Relaxed);
+            let pointer_motion_coalesced = PERF_POINTER_MOTION_COALESCED.swap(0, Ordering::Relaxed);
+            let wait_us = PERF_WAIT_US.swap(0, Ordering::Relaxed);
+            let active_us = PERF_ACTIVE_US.swap(0, Ordering::Relaxed);
+            let damage_regions = PERF_DAMAGE_REGIONS.swap(0, Ordering::Relaxed);
+            let damage_input_regions = PERF_DAMAGE_INPUT_REGIONS.swap(0, Ordering::Relaxed);
+            let damage_overflows = PERF_DAMAGE_OVERFLOWS.swap(0, Ordering::Relaxed);
+            let damage_plan_tiles = PERF_DAMAGE_PLAN_TILES.swap(0, Ordering::Relaxed);
+            let damage_plan_skipped_tiles =
+                PERF_DAMAGE_PLAN_SKIPPED_TILES.swap(0, Ordering::Relaxed);
+            let damage_plan_full_tile = PERF_DAMAGE_PLAN_FULL_TILE.swap(0, Ordering::Relaxed);
+            let damage_plan_regions = PERF_DAMAGE_PLAN_REGIONS.swap(0, Ordering::Relaxed);
+            let damage_plan_us = PERF_DAMAGE_PLAN_US.swap(0, Ordering::Relaxed);
+            let damage_plan_min_us = PERF_DAMAGE_PLAN_MIN_US.swap(u64::MAX, Ordering::Relaxed);
+            let damage_plan_max_us = PERF_DAMAGE_PLAN_MAX_US.swap(0, Ordering::Relaxed);
+            let damage_plan_min_us = if damage_plan_tiles == 0 {
+                0
+            } else {
+                damage_plan_min_us
+            };
+            let damage_us = PERF_DAMAGE_US.swap(0, Ordering::Relaxed);
+            let plan_us = PERF_PLAN_US.swap(0, Ordering::Relaxed);
+            let plan_rebuild_us = PERF_PLAN_REBUILD_US.swap(0, Ordering::Relaxed);
+            let plan_rebuilds = PERF_PLAN_REBUILDS.swap(0, Ordering::Relaxed);
+            let compositor_us = PERF_COMPOSITOR_US.swap(0, Ordering::Relaxed);
+            let cursor_us = PERF_CURSOR_US.swap(0, Ordering::Relaxed);
+            let compositor_windows_examined =
+                PERF_COMPOSITOR_WINDOWS_EXAMINED.swap(0, Ordering::Relaxed);
+            let compositor_damage_candidates =
+                PERF_COMPOSITOR_DAMAGE_CANDIDATES.swap(0, Ordering::Relaxed);
+            let compositor_occluded_candidates =
+                PERF_COMPOSITOR_OCCLUDED_CANDIDATES.swap(0, Ordering::Relaxed);
+            let compositor_visible_fragments =
+                PERF_COMPOSITOR_VISIBLE_FRAGMENTS_TESTED.swap(0, Ordering::Relaxed);
+            let compositor_copied_pixels = PERF_COMPOSITOR_COPIED_PIXELS.swap(0, Ordering::Relaxed);
+            let compositor_text_glyphs = PERF_COMPOSITOR_TEXT_GLYPHS.swap(0, Ordering::Relaxed);
+            let compositor_text_pixels = PERF_COMPOSITOR_TEXT_PIXELS.swap(0, Ordering::Relaxed);
+            let compositor_text_us = PERF_COMPOSITOR_TEXT_US.swap(0, Ordering::Relaxed);
+            let compositor_text_calls = PERF_COMPOSITOR_TEXT_CALLS.swap(0, Ordering::Relaxed);
+            let bulk_copy_ops = PERF_BULK_COPY_OPS.swap(0, Ordering::Relaxed);
+            let bulk_copy_pixels = PERF_BULK_COPY_PIXELS.swap(0, Ordering::Relaxed);
+            let bulk_fill_ops = PERF_BULK_FILL_OPS.swap(0, Ordering::Relaxed);
+            let bulk_fill_pixels = PERF_BULK_FILL_PIXELS.swap(0, Ordering::Relaxed);
+            let line_ops = PERF_LINE_OPS.swap(0, Ordering::Relaxed);
+            let line_pixels = PERF_LINE_PIXELS.swap(0, Ordering::Relaxed);
+            let present_bytes = PERF_PRESENT_BYTES.swap(0, Ordering::Relaxed);
+            let (frame_interval_buckets, frame_samples) = PERF_FRAME_INTERVALS.take_counts();
+            let (render_duration_buckets, render_samples) = PERF_FRAME_LATENCIES.take_counts();
+            let (input_latency_buckets, input_samples) = PERF_INPUT_LATENCIES.take_counts();
+            // A frame interval must not bridge report/workload boundaries.
+            // Likewise, an input event not presented in this interval must not
+            // be attributed to an unrelated frame in the next interval.
+            PERF_LAST_FRAME_US.store(0, Ordering::Relaxed);
+            PERF_LAST_INPUT_US.store(0, Ordering::Relaxed);
+            let (frame_p50_bucket_us, frame_p50_over_1s) =
+                PerfHistogram::percentile_bucket(&frame_interval_buckets, frame_samples, 50);
+            let (frame_p95_bucket_us, frame_p95_over_1s) =
+                PerfHistogram::percentile_bucket(&frame_interval_buckets, frame_samples, 95);
+            let (render_p50_bucket_us, render_p50_over_1s) =
+                PerfHistogram::percentile_bucket(&render_duration_buckets, render_samples, 50);
+            let (render_p95_bucket_us, render_p95_over_1s) =
+                PerfHistogram::percentile_bucket(&render_duration_buckets, render_samples, 95);
+            let (input_p50_bucket_us, input_p50_over_1s) =
+                PerfHistogram::percentile_bucket(&input_latency_buckets, input_samples, 50);
+            let (input_p95_bucket_us, input_p95_over_1s) =
+                PerfHistogram::percentile_bucket(&input_latency_buckets, input_samples, 95);
             let loops = PERF_LOOP_COUNT.swap(0, Ordering::Relaxed);
             let fps_milli = frames.saturating_mul(1_000_000) / interval_ms.max(1);
+            let kernel_perf = display_perf_counters().unwrap_or_default();
+            let kernel_perf_available = (kernel_perf.flags
+                & shinu_userland::display_abi::DISPLAY_PERF_COUNTERS_CLOCK_VALID)
+                != 0;
+            let mut report = PerfReport::new();
             let mut line = PerfLine::new();
             line.push(b"SHINU_PERF interval_ms=");
             line.push_u64(interval_ms);
@@ -1753,31 +2304,209 @@ fn run() -> i64 {
             line.push_u64(render_calls);
             line.push(b" no_damage=");
             line.push_u64(no_damage);
-            line.push(b" render_ms=");
-            line.push_u64(render_ms);
-            line.push(b" compose_ms=");
-            line.push_u64(render_ms.saturating_sub(present_ms));
+            line.push(b" render_us=");
+            line.push_u64(render_us);
+            line.push(b" damage_us=");
+            line.push_u64(damage_us);
+            line.push(b" plan_us=");
+            line.push_u64(plan_us);
+            line.push(b" plan_rebuild_us=");
+            line.push_u64(plan_rebuild_us);
+            line.push(b" plan_rebuilds=");
+            line.push_u64(plan_rebuilds);
+            line.push(b" compose_us=");
+            line.push_u64(
+                render_us
+                    .saturating_sub(present_us)
+                    .saturating_sub(damage_us)
+                    .saturating_sub(plan_us),
+            );
+            line.push(b" compositor_us=");
+            line.push_u64(compositor_us);
+            line.push(b" cursor_us=");
+            line.push_u64(cursor_us);
+            line.push(b" bulk_copy_ops=");
+            line.push_u64(bulk_copy_ops);
+            line.push(b" bulk_copy_pixels=");
+            line.push_u64(bulk_copy_pixels);
+            line.push(b" bulk_fill_ops=");
+            line.push_u64(bulk_fill_ops);
+            line.push(b" bulk_fill_pixels=");
+            line.push_u64(bulk_fill_pixels);
             line.push(b" present_calls=");
             line.push_u64(present_calls);
-            line.push(b" present_ms=");
-            line.push_u64(present_ms);
+            line.push(b" present_us=");
+            line.push_u64(present_us);
             line.push(b" present_errors=");
             line.push_u64(present_errors);
-            line.push(b" damage_pixels=");
+            report.push_line(line);
+
+            let mut line = PerfLine::new();
+            line.push(b"SHINU_PERF_DAMAGE regions=");
+            line.push_u64(damage_regions);
+            line.push(b" input_regions=");
+            line.push_u64(damage_input_regions);
+            line.push(b" overflow_fallbacks=");
+            line.push_u64(damage_overflows);
+            line.push(b" planner_tiles=");
+            line.push_u64(damage_plan_tiles);
+            line.push(b" planner_skipped_tiles=");
+            line.push_u64(damage_plan_skipped_tiles);
+            line.push(b" planner_full_tile=");
+            line.push_u64(damage_plan_full_tile);
+            line.push(b" planner_regions=");
+            line.push_u64(damage_plan_regions);
+            line.push(b" planner_us=");
+            line.push_u64(damage_plan_us);
+            line.push(b" planner_min_us=");
+            line.push_u64(damage_plan_min_us);
+            line.push(b" planner_max_us=");
+            line.push_u64(damage_plan_max_us);
+            line.push(b" input_pixels_known=");
+            line.push_u64(damage_input_pixels);
+            line.push(b" pixels=");
             line.push_u64(damage_pixels);
-            line.push(b" ipc=");
+            line.push(b" present_bytes=");
+            line.push_u64(present_bytes);
+            report.push_line(line);
+
+            let mut line = PerfLine::new();
+            line.push(b"SHINU_PERF_LOOP ipc=");
             line.push_u64(ipc_messages);
+            line.push(b" ipc_render_requests=");
+            line.push_u64(ipc_render_requests);
+            line.push(b" ipc_render_batches=");
+            line.push_u64(ipc_render_batches);
             line.push(b" input=");
             line.push_u64(input_events);
-            line.push(b" wait_ms=");
-            line.push_u64(wait_ms);
-            line.push(b" active_ms=");
-            line.push_u64(active_ms);
+            line.push(b" pointer_motion_coalesced=");
+            line.push_u64(pointer_motion_coalesced);
+            line.push(b" wait_us=");
+            line.push_u64(wait_us);
+            line.push(b" active_us=");
+            line.push_u64(active_us);
             line.push(b" loops=");
             line.push_u64(loops);
-            line.push(b"\n");
-            let _ = write_all(STDERR, &line.bytes[..line.len]);
-            perf_report_started = loop_finished;
+            report.push_line(line);
+
+            let mut line = PerfLine::new();
+            line.push(b"SHINU_PERF_LATENCY clock_resolution_us=");
+            line.push_u64(clock_resolution_us);
+            line.push(b" frame_interval_samples=");
+            line.push_u64(frame_samples);
+            line.push(b" frame_interval_p50_bucket_us=");
+            line.push_u64(frame_p50_bucket_us);
+            line.push(b" frame_interval_p50_over_1s=");
+            line.push_u64(frame_p50_over_1s as u64);
+            line.push(b" frame_interval_p95_bucket_us=");
+            line.push_u64(frame_p95_bucket_us);
+            line.push(b" frame_interval_p95_over_1s=");
+            line.push_u64(frame_p95_over_1s as u64);
+            line.push(b" render_samples=");
+            line.push_u64(render_samples);
+            line.push(b" render_p50_bucket_us=");
+            line.push_u64(render_p50_bucket_us);
+            line.push(b" render_p50_over_1s=");
+            line.push_u64(render_p50_over_1s as u64);
+            line.push(b" render_p95_bucket_us=");
+            line.push_u64(render_p95_bucket_us);
+            line.push(b" render_p95_over_1s=");
+            line.push_u64(render_p95_over_1s as u64);
+            report.push_line(line);
+
+            let mut line = PerfLine::new();
+            line.push(b"SHINU_PERF_INPUT_LATENCY input_to_present_samples=");
+            line.push_u64(input_samples);
+            line.push(b" p50_bucket_us=");
+            line.push_u64(input_p50_bucket_us);
+            line.push(b" p50_over_1s=");
+            line.push_u64(input_p50_over_1s as u64);
+            line.push(b" p95_bucket_us=");
+            line.push_u64(input_p95_bucket_us);
+            line.push(b" p95_over_1s=");
+            line.push_u64(input_p95_over_1s as u64);
+            report.push_line(line);
+
+            let mut line = PerfLine::new();
+            line.push(b"SHINU_PERF_HIST ");
+            for (index, count) in frame_interval_buckets.iter().enumerate() {
+                line.push(b" fi");
+                line.push_u64(index as u64);
+                line.push(b"=");
+                line.push_u64(*count);
+            }
+            report.push_line(line);
+
+            let mut line = PerfLine::new();
+            line.push(b"SHINU_PERF_HIST ");
+            for (index, count) in render_duration_buckets.iter().enumerate() {
+                line.push(b" rd");
+                line.push_u64(index as u64);
+                line.push(b"=");
+                line.push_u64(*count);
+            }
+            report.push_line(line);
+
+            let mut line = PerfLine::new();
+            line.push(b"SHINU_PERF_HIST ");
+            for (index, count) in input_latency_buckets.iter().enumerate() {
+                line.push(b" il");
+                line.push_u64(index as u64);
+                line.push(b"=");
+                line.push_u64(*count);
+            }
+            report.push_line(line);
+
+            let mut line = PerfLine::new();
+            line.push(b"SHINU_PERF_PRESENTATION scope=sync_syscall_kernel_copy_output");
+            line.push(b" kernel_components=validation,copy,composition,scanout_write");
+            line.push(b" scanout_completion=not_separately_observable");
+            report.push_line(line);
+
+            let mut line = PerfLine::new();
+            line.push(b"SHINU_PERF_KERNEL available=");
+            line.push_u64(kernel_perf_available as u64);
+            line.push(b" validation_us=");
+            line.push_u64(kernel_perf.validation_ns / 1_000);
+            line.push(b" surface_copy_us=");
+            line.push_u64(kernel_perf.surface_copy_ns / 1_000);
+            line.push(b" composition_us=");
+            line.push_u64(kernel_perf.composition_ns / 1_000);
+            line.push(b" scanout_write_us=");
+            line.push_u64(kernel_perf.scanout_write_ns / 1_000);
+            report.push_line(line);
+
+            let mut line = PerfLine::new();
+            line.push(b"SHINU_PERF_COMPOSITOR window_us=");
+            line.push_u64(compositor_us);
+            line.push(b" cursor_us=");
+            line.push_u64(cursor_us);
+            line.push(b" windows_examined=");
+            line.push_u64(compositor_windows_examined);
+            line.push(b" damage_candidates=");
+            line.push_u64(compositor_damage_candidates);
+            line.push(b" occluded_candidates=");
+            line.push_u64(compositor_occluded_candidates);
+            line.push(b" visible_fragments_tested=");
+            line.push_u64(compositor_visible_fragments);
+            line.push(b" copied_pixels=");
+            line.push_u64(compositor_copied_pixels);
+            line.push(b" text_glyphs=");
+            line.push_u64(compositor_text_glyphs);
+            line.push(b" text_pixels=");
+            line.push_u64(compositor_text_pixels);
+            line.push(b" text_render_us=");
+            line.push_u64(compositor_text_us);
+            line.push(b" text_render_calls=");
+            line.push_u64(compositor_text_calls);
+            line.push(b" line_ops=");
+            line.push_u64(line_ops);
+            line.push(b" line_pixels=");
+            line.push_u64(line_pixels);
+            report.push_line(line);
+            report.flush();
+            // The diagnostic write is outside the next measurement interval.
+            perf_report_started = uptime_millis();
         }
     }
 }

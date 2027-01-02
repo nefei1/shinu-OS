@@ -98,7 +98,7 @@ The CI QEMU/OVMF test matrix validates guest-originated QMP `RESET` and `SHUTDOW
 | QEMU_DISPLAY | default | QEMU display backend; `default` selects the host default |
 | OVMF_CODE | auto-discovered | OVMF read-only firmware image |
 | OVMF_VARS_TEMPLATE | auto-discovered | Matching OVMF variable-store template |
-| OVMF_VARS_IMAGE | .local/shinu-ovmf-vars.fd | Persistent writable OVMF variable store |
+| OVMF_VARS_IMAGE | .local/shinu-ovmf-vars.fd | Writable OVMF variable store for direct-disk boot; ISO boot uses an isolated temporary copy |
 
 For example, create and run a separate development image:
 
@@ -106,7 +106,7 @@ For example, create and run a separate development image:
 make run QEMU_DISK_IMAGE=.local/dev-disk.img QEMU_DISK_SIZE_GIB=12 QEMU_ESP_SIZE_MIB=512
 ~~~
 
-The size variables do not resize an existing image. Stop QEMU before removing an image. Deleting the configured image permanently deletes its JFS volume and all data stored on it. The writable OVMF variable store is initialized only when absent and is preserved by make clean.
+The size variables do not resize an existing image. Stop QEMU before removing an image. Deleting the configured image permanently deletes its JFS volume and all data stored on it. The ISO-first `make run` uses a fresh temporary OVMF variable store for each QEMU session, so stale BootOrder/NVRAM entries cannot poison the standard boot path; the temporary file is removed when QEMU exits. The configured `OVMF_VARS_IMAGE` remains persistent for `make run-disk`, where firmware boot entries may be useful. Both workflows preserve the QEMU disk image and its JFS data.
 
 **Never set QEMU_DISK_IMAGE to a physical disk, host block device, removable drive, or other device containing data.** The installer is designed only for the project's regular-file QEMU image.
 

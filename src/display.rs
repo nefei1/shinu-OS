@@ -1,8 +1,11 @@
 use alloc::vec::Vec;
 use core::{cell::UnsafeCell, ptr};
 
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use crate::{
-    graphics::{FramebufferInfo, Graphics, Rect, Surface, VideoError},
+    graphics::{FramebufferInfo, Graphics, MAX_DAMAGE_REGIONS, Rect, Surface, VideoError},
     scheduler::ProcessId,
 };
 
@@ -13,11 +16,96 @@ use abi::{
     DISPLAY_ABI_VERSION, DISPLAY_PIXEL_FORMAT_XRGB8888, MAX_COMMITTED_BYTES_SYSTEM,
     MAX_PROCESS_BYTES, MAX_SURFACE_BYTES, MAX_SURFACES_PER_PROCESS, MAX_SURFACES_SYSTEM,
 };
-pub(crate) use abi::{DisplayInfo, SurfacePresentRequest};
+
+const _: () = assert!(abi::MAX_DAMAGE_RECTS == crate::graphics::MAX_DAMAGE_REGIONS);
+pub(crate) use abi::{DisplayInfo, DisplayPerfCounters, SurfacePresentRequest};
+
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+static PERF_VALIDATION_NS: AtomicU64 = AtomicU64::new(0);
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+static PERF_SURFACE_COPY_NS: AtomicU64 = AtomicU64::new(0);
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+static PERF_COMPOSITION_NS: AtomicU64 = AtomicU64::new(0);
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+static PERF_SCANOUT_WRITE_NS: AtomicU64 = AtomicU64::new(0);
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+static PERF_VALIDATION_REPORTED_NS: AtomicU64 = AtomicU64::new(0);
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+static PERF_SURFACE_COPY_REPORTED_NS: AtomicU64 = AtomicU64::new(0);
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+static PERF_COMPOSITION_REPORTED_NS: AtomicU64 = AtomicU64::new(0);
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+static PERF_SCANOUT_WRITE_REPORTED_NS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+fn take_elapsed_ns(total: &AtomicU64, reported: &AtomicU64) -> u64 {
+    let current = total.load(Ordering::Relaxed);
+    current.saturating_sub(reported.swap(current, Ordering::Relaxed))
+}
+
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+fn record_elapsed_ns(target: &AtomicU64, start: Option<u64>, end: Option<u64>) {
+    if let (Some(start), Some(end)) = (start, end) {
+        target.fetch_add(end.saturating_sub(start), Ordering::Relaxed);
+    }
+}
+
+#[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+pub(crate) fn record_scanout_elapsed_ns(elapsed_ns: u64) {
+    PERF_SCANOUT_WRITE_NS.fetch_add(elapsed_ns, Ordering::Relaxed);
+}
+
+pub(crate) fn take_perf_counters() -> DisplayPerfCounters {
+    #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+    {
+        let flags = if crate::clock::performance_counter_available() {
+            abi::DISPLAY_PERF_COUNTERS_CLOCK_VALID
+        } else {
+            0
+        };
+        return DisplayPerfCounters {
+            version: abi::DISPLAY_PERF_COUNTERS_VERSION,
+            size: core::mem::size_of::<DisplayPerfCounters>() as u32,
+            flags,
+            validation_ns: take_elapsed_ns(&PERF_VALIDATION_NS, &PERF_VALIDATION_REPORTED_NS),
+            surface_copy_ns: take_elapsed_ns(&PERF_SURFACE_COPY_NS, &PERF_SURFACE_COPY_REPORTED_NS),
+            composition_ns: take_elapsed_ns(&PERF_COMPOSITION_NS, &PERF_COMPOSITION_REPORTED_NS),
+            scanout_write_ns: take_elapsed_ns(
+                &PERF_SCANOUT_WRITE_NS,
+                &PERF_SCANOUT_WRITE_REPORTED_NS,
+            ),
+        };
+    }
+    #[cfg(not(all(target_os = "none", feature = "qemu-perf-counter")))]
+    {
+        DisplayPerfCounters {
+            version: abi::DISPLAY_PERF_COUNTERS_VERSION,
+            size: core::mem::size_of::<DisplayPerfCounters>() as u32,
+            ..DisplayPerfCounters::default()
+        }
+    }
+}
 
 pub(crate) fn present_request_header_valid(request: &SurfacePresentRequest) -> bool {
     request.version == DISPLAY_ABI_VERSION
         && request.size as usize == core::mem::size_of::<SurfacePresentRequest>()
+}
+
+/// Copies untrusted XRGB8888 bytes into kernel-owned pixels while clearing
+/// the unused high byte in the same pass.
+///
+/// # Safety
+/// `source` must reference at least `destination.len() * 4` readable bytes
+/// for the duration of the copy. The source and destination ranges must not
+/// overlap. The source may be unaligned; destination is an aligned `u32` slice.
+unsafe fn copy_normalized_xrgb_pixels(source: *const u8, destination: &mut [u32]) {
+    for (index, pixel) in destination.iter_mut().enumerate() {
+        let offset = index * core::mem::size_of::<u32>();
+        // SAFETY: the caller validates the complete user range before entering
+        // this helper; read_unaligned supports arbitrary user-buffer alignment.
+        let source_pixel = unsafe { ptr::read_unaligned(source.add(offset).cast::<u32>()) };
+        *pixel = source_pixel & 0x00FF_FFFF;
+    }
 }
 
 const SURFACE_COUNT: usize = MAX_SURFACES_SYSTEM as usize;
@@ -64,6 +152,7 @@ impl SurfaceEntry {
     }
 }
 
+#[derive(Clone, Copy)]
 struct ScreenRect {
     left: usize,
     top: usize,
@@ -84,8 +173,24 @@ trait ScanoutBackend {
             self.put_xrgb_pixel(x + offset, y, pixel);
         }
     }
+    fn write_xrgb_region(
+        &mut self,
+        x: usize,
+        y: usize,
+        pixels: &[u32],
+        source_width: usize,
+        source_x: usize,
+        source_y: usize,
+        width: usize,
+        height: usize,
+    ) {
+        for row in 0..height {
+            let source_start = (source_y + row) * source_width + source_x;
+            self.write_xrgb_row(x, y + row, &pixels[source_start..source_start + width]);
+        }
+    }
 
-    fn present(&mut self);
+    fn present(&mut self, measure_scanout: bool);
     fn shutdown(&mut self) {}
 }
 
@@ -116,9 +221,45 @@ impl ScanoutBackend for OutputBackend {
             Self::Gop(output) => output.write_xrgb_row(x, y, pixels),
         }
     }
-    fn present(&mut self) {
+    fn write_xrgb_region(
+        &mut self,
+        x: usize,
+        y: usize,
+        pixels: &[u32],
+        source_width: usize,
+        source_x: usize,
+        source_y: usize,
+        width: usize,
+        height: usize,
+    ) {
+        match self {
+            Self::Gop(output) => output.write_xrgb_region(
+                x,
+                y,
+                pixels,
+                source_width,
+                source_x,
+                source_y,
+                width,
+                height,
+            ),
+        }
+    }
+    fn present(&mut self, measure_scanout: bool) {
+        #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+        let started = if measure_scanout {
+            crate::clock::performance_counter_nanos()
+        } else {
+            None
+        };
+        #[cfg(not(all(target_os = "none", feature = "qemu-perf-counter")))]
+        let _ = measure_scanout;
         match self {
             Self::Gop(output) => output.present(),
+        }
+        #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+        if let (Some(start), Some(end)) = (started, crate::clock::performance_counter_nanos()) {
+            record_scanout_elapsed_ns(end.saturating_sub(start));
         }
     }
 }
@@ -136,6 +277,16 @@ trait RenderingBackend {
         surfaces: &[SurfaceEntry],
         output: &mut dyn ScanoutBackend,
         damage: Rect,
+        measure_scanout: bool,
+    );
+    /// Composes all supplied regions before one synchronous output submission.
+    fn compose_regions(
+        &mut self,
+        console: &Surface,
+        surfaces: &[SurfaceEntry],
+        output: &mut dyn ScanoutBackend,
+        damages: &[Rect],
+        measure_scanout: bool,
     );
     fn shutdown(&mut self) {}
 }
@@ -158,63 +309,144 @@ impl RenderingBackend for SoftwareRenderer {
         surfaces: &[SurfaceEntry],
         output: &mut dyn ScanoutBackend,
         damage: Rect,
+        measure_scanout: bool,
     ) {
-        let bounds = ScreenRect {
-            left: damage.left,
-            top: damage.top,
-            right: damage.right.min(output.width()),
-            bottom: damage.bottom.min(output.height()),
-        };
-        if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
+        self.compose_regions(console, surfaces, output, &[damage], measure_scanout);
+    }
+
+    fn compose_regions(
+        &mut self,
+        console: &Surface,
+        surfaces: &[SurfaceEntry],
+        output: &mut dyn ScanoutBackend,
+        damages: &[Rect],
+        measure_scanout: bool,
+    ) {
+        if damages.is_empty() {
             return;
         }
-
         let mut order = [usize::MAX; SURFACE_COUNT];
         let mut count = 0usize;
         for (index, entry) in surfaces.iter().enumerate() {
-            if !entry.active {
+            if entry.active {
+                order[count] = index;
+                count += 1;
+            }
+        }
+        order[..count].sort_unstable_by_key(|&index| surfaces[index].sequence);
+        // Surface geometry is stable for the duration of this synchronous
+        // composition. Clip it once rather than repeating signed-coordinate
+        // arithmetic for every damaged row and region.
+        let mut screen_bounds = [None; SURFACE_COUNT];
+        for (index, entry) in surfaces.iter().enumerate() {
+            if entry.active {
+                screen_bounds[index] = clipped_screen_rect(
+                    entry.x,
+                    entry.y,
+                    entry.width,
+                    entry.height,
+                    (0, 0, entry.width, entry.height),
+                    output.width(),
+                    output.height(),
+                );
+            }
+        }
+
+        // Reuse a bounded per-damage list so row composition visits only
+        // surfaces that actually intersect the region, not every active slot.
+        let mut intersecting = [usize::MAX; SURFACE_COUNT];
+        // Compose all regions before one synchronous scanout pass.
+        for &damage in damages {
+            let bounds = ScreenRect {
+                left: damage.left,
+                top: damage.top,
+                right: damage.right.min(output.width()),
+                bottom: damage.bottom.min(output.height()),
+            };
+            if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
                 continue;
             }
-            let mut insert = count;
-            while insert > 0 && surfaces[order[insert - 1]].sequence > entry.sequence {
-                order[insert] = order[insert - 1];
-                insert -= 1;
-            }
-            order[insert] = index;
-            count += 1;
-        }
 
-        for y in bounds.top..bounds.bottom {
-            let console_start = y * console.width + bounds.left;
-            let console_end = console_start + (bounds.right - bounds.left);
-            output.write_xrgb_row(bounds.left, y, &console.pixels[console_start..console_end]);
-
-            // Opaque surfaces can be composed as horizontal spans. This
-            // avoids testing every window for every pixel and lets the GOP
-            // backend convert/copy an entire row segment in one operation.
+            let mut intersecting_count = 0usize;
             for &index in order[..count].iter() {
+                let Some(visible) = screen_bounds[index] else {
+                    continue;
+                };
+                if visible.left < bounds.right
+                    && visible.right > bounds.left
+                    && visible.top < bounds.bottom
+                    && visible.bottom > bounds.top
+                {
+                    intersecting[intersecting_count] = index;
+                    intersecting_count += 1;
+                }
+            }
+
+            // The desktop compositor commonly submits a full-output opaque
+            // surface. If the topmost surface intersecting this damage fully
+            // covers it, lower surfaces and the console are completely hidden.
+            // Copy that surface directly instead of first writing the console
+            // and then overwriting it with the same opaque pixels.
+            if intersecting_count != 0 {
+                let topmost_index = intersecting[intersecting_count - 1];
+                let entry = &surfaces[topmost_index];
+                let visible = screen_bounds[topmost_index].unwrap();
+                if visible.left <= bounds.left
+                    && visible.top <= bounds.top
+                    && visible.right >= bounds.right
+                    && visible.bottom >= bounds.bottom
+                {
+                    let local_x = (bounds.left as i64 - entry.x as i64) as usize;
+                    let local_y = (bounds.top as i64 - entry.y as i64) as usize;
+                    output.write_xrgb_region(
+                        bounds.left,
+                        bounds.top,
+                        &entry.pixels,
+                        entry.width,
+                        local_x,
+                        local_y,
+                        bounds.right - bounds.left,
+                        bounds.bottom - bounds.top,
+                    );
+                    continue;
+                }
+            }
+
+            output.write_xrgb_region(
+                bounds.left,
+                bounds.top,
+                &console.pixels,
+                console.width,
+                bounds.left,
+                bounds.top,
+                bounds.right - bounds.left,
+                bounds.bottom - bounds.top,
+            );
+            for &index in intersecting[..intersecting_count].iter() {
+                let visible = screen_bounds[index].unwrap();
+                let left = bounds.left.max(visible.left);
+                let top = bounds.top.max(visible.top);
+                let right = bounds.right.min(visible.right);
+                let bottom = bounds.bottom.min(visible.bottom);
+                if left >= right || top >= bottom {
+                    continue;
+                }
                 let entry = &surfaces[index];
-                let local_y = y as i64 - entry.y as i64;
-                if local_y < 0 || local_y >= entry.height as i64 {
-                    continue;
-                }
-
-                let entry_left = (entry.x as i64).max(0) as usize;
-                let entry_right =
-                    (entry.x as i64 + entry.width as i64).clamp(0, output.width() as i64) as usize;
-                let left = bounds.left.max(entry_left);
-                let right = bounds.right.min(entry_right);
-                if left >= right {
-                    continue;
-                }
-
                 let local_x = (left as i64 - entry.x as i64) as usize;
-                let source_start = local_y as usize * entry.width + local_x;
-                let source_end = source_start + (right - left);
-                output.write_xrgb_row(left, y, &entry.pixels[source_start..source_end]);
+                let local_y = (top as i64 - entry.y as i64) as usize;
+                output.write_xrgb_region(
+                    left,
+                    top,
+                    &entry.pixels,
+                    entry.width,
+                    local_x,
+                    local_y,
+                    right - left,
+                    bottom - top,
+                );
             }
         }
-        output.present();
+        output.present(measure_scanout);
     }
 }
 
@@ -252,9 +484,26 @@ impl RenderingBackend for RendererBackendKind {
         surfaces: &[SurfaceEntry],
         output: &mut dyn ScanoutBackend,
         damage: Rect,
+        measure_scanout: bool,
     ) {
         match self {
-            Self::Software(renderer) => renderer.compose(console, surfaces, output, damage),
+            Self::Software(renderer) => {
+                renderer.compose(console, surfaces, output, damage, measure_scanout)
+            }
+        }
+    }
+    fn compose_regions(
+        &mut self,
+        console: &Surface,
+        surfaces: &[SurfaceEntry],
+        output: &mut dyn ScanoutBackend,
+        damages: &[Rect],
+        measure_scanout: bool,
+    ) {
+        match self {
+            Self::Software(renderer) => {
+                renderer.compose_regions(console, surfaces, output, damages, measure_scanout)
+            }
         }
     }
     fn shutdown(&mut self) {
@@ -349,10 +598,29 @@ pub(crate) fn console_copy_rows(destination_y: usize, source_y: usize, rows: usi
 
 pub(crate) fn console_present() {
     let _ = with_display(|display| {
-        if let Some(damage) = display.console.damage.bounds {
-            display.console.damage.bounds = None;
-            compose(display, damage);
+        let damage_count = display.console.damage.regions().len();
+        if damage_count == 0 {
+            return;
         }
+        let mut damages = [Rect::default(); MAX_DAMAGE_REGIONS];
+        damages[..damage_count].copy_from_slice(display.console.damage.regions());
+        {
+            let DisplayCoordinator {
+                renderer,
+                console,
+                surfaces,
+                output,
+                ..
+            } = display;
+            compose_console_regions(
+                renderer,
+                console,
+                surfaces,
+                output,
+                &damages[..damage_count],
+            );
+        }
+        display.console.damage.clear();
     });
 }
 
@@ -402,7 +670,23 @@ fn clipped_screen_rect(
     })
 }
 
-fn compose(display: &mut DisplayCoordinator, damage: Rect) {
+fn compose_console_regions(
+    renderer: &mut dyn RenderingBackend,
+    console: &Surface,
+    surfaces: &[SurfaceEntry],
+    output: &mut dyn ScanoutBackend,
+    damages: &[Rect],
+) {
+    // Console mirroring and diagnostic output are outside the userland
+    // display-service timing interval.
+    renderer.compose_regions(console, surfaces, output, damages, false);
+}
+
+fn compose_regions(display: &mut DisplayCoordinator, damages: &[Rect]) {
+    #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+    let scanout_before = PERF_SCANOUT_WRITE_NS.load(Ordering::Relaxed);
+    #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+    let started = crate::clock::performance_counter_nanos();
     let DisplayCoordinator {
         renderer,
         console,
@@ -410,7 +694,19 @@ fn compose(display: &mut DisplayCoordinator, damage: Rect) {
         output,
         ..
     } = display;
-    renderer.compose(console, surfaces, output, damage);
+    renderer.compose_regions(console, surfaces, output, damages, true);
+    #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+    if let (Some(start), Some(end)) = (started, crate::clock::performance_counter_nanos()) {
+        let elapsed = end.saturating_sub(start);
+        let scanout = PERF_SCANOUT_WRITE_NS
+            .load(Ordering::Relaxed)
+            .saturating_sub(scanout_before);
+        PERF_COMPOSITION_NS.fetch_add(elapsed.saturating_sub(scanout), Ordering::Relaxed);
+    }
+}
+
+fn compose(display: &mut DisplayCoordinator, damage: Rect) {
+    compose_regions(display, core::slice::from_ref(&damage));
 }
 
 fn check_surface_quotas(
@@ -557,6 +853,8 @@ pub(crate) fn present(
     request: SurfacePresentRequest,
 ) -> Result<(), DisplayError> {
     with_display(|display| {
+        #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+        let validation_started = crate::clock::performance_counter_nanos();
         if request.version != DISPLAY_ABI_VERSION
             || request.size as usize != core::mem::size_of::<SurfacePresentRequest>()
         {
@@ -581,63 +879,157 @@ pub(crate) fn present(
         if request.buffer_length != expected as u64 || request.buffer_ptr == 0 {
             return Err(DisplayError::InvalidArgument);
         }
-        let dx = request.damage_x as usize;
-        let dy = request.damage_y as usize;
-        let dw = request.damage_width as usize;
-        let dh = request.damage_height as usize;
-        if dw == 0
-            || dh == 0
-            || dx.checked_add(dw).is_none_or(|end| end > width)
-            || dy.checked_add(dh).is_none_or(|end| end > height)
-        {
+        let damage_count = request.damage_count as usize;
+        if damage_count == 0 || damage_count > abi::MAX_DAMAGE_RECTS || request.reserved != 0 {
             return Err(DisplayError::InvalidArgument);
         }
-        if !crate::paging::current_user_range_accessible(request.buffer_ptr, expected) {
-            return Err(DisplayError::BadAddress);
-        }
-        let entry = &mut display.surfaces[slot];
-        for row in dy..dy + dh {
-            let offset = row
-                .checked_mul(width)
-                .and_then(|n| n.checked_add(dx))
-                .and_then(|n| n.checked_mul(4))
+        let row_stride = width.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
+        // Validate every region and every user row before mutating kernel state.
+        for damage in &request.damages[..damage_count] {
+            let dx = damage.x as usize;
+            let dy = damage.y as usize;
+            let dw = damage.width as usize;
+            let dh = damage.height as usize;
+            if dw == 0
+                || dh == 0
+                || dx.checked_add(dw).is_none_or(|end| end > width)
+                || dy.checked_add(dh).is_none_or(|end| end > height)
+            {
+                return Err(DisplayError::InvalidArgument);
+            }
+            let row_base_offset = dy
+                .checked_mul(row_stride)
                 .ok_or(DisplayError::InvalidArgument)?;
-            let bytes = dw.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
-            unsafe {
-                ptr::copy_nonoverlapping(
-                    (request.buffer_ptr as *const u8).add(offset),
-                    (entry.pixels.as_mut_ptr() as *mut u8).add(offset),
-                    bytes,
-                );
+            let row_start = request
+                .buffer_ptr
+                .checked_add(row_base_offset as u64)
+                .ok_or(DisplayError::InvalidArgument)?;
+            let accessible = if dx == 0 && dw == width {
+                let contiguous_bytes = dh
+                    .checked_mul(row_stride)
+                    .ok_or(DisplayError::InvalidArgument)?;
+                crate::paging::current_user_range_accessible(row_start, contiguous_bytes)
+            } else {
+                let row_offset = dx.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
+                let row_bytes = dw.checked_mul(4).ok_or(DisplayError::InvalidArgument)?;
+                crate::paging::current_user_strided_range_accessible(
+                    row_start, row_stride, row_offset, row_bytes, dh,
+                )
+            };
+            if !accessible {
+                return Err(DisplayError::BadAddress);
             }
         }
-        display.renderer.surface_updated(
-            request.handle,
-            Rect {
-                left: dx,
-                top: dy,
-                right: dx + dw,
-                bottom: dy + dh,
-            },
-        );
-        if let Some(bounds) = clipped_screen_rect(
-            x,
-            y,
-            width,
-            height,
-            (dx, dy, dw, dh),
-            display.output.width(),
-            display.output.height(),
-        ) {
-            compose(
-                display,
+
+        #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+        let copy_started = crate::clock::performance_counter_nanos();
+        #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+        record_elapsed_ns(&PERF_VALIDATION_NS, validation_started, copy_started);
+
+        let mut output_damages = [Rect::default(); abi::MAX_DAMAGE_RECTS];
+        let mut output_damage_count = 0usize;
+        {
+            let entry = &mut display.surfaces[slot];
+            for damage in &request.damages[..damage_count] {
+                let dx = damage.x as usize;
+                let dy = damage.y as usize;
+                let dw = damage.width as usize;
+                let dh = damage.height as usize;
+                if dx == 0 && dw == width {
+                    // Full-width rows are contiguous in both buffers. Keep the
+                    // same validated damage bounds but issue one bulk copy
+                    // instead of one copy operation per scanline.
+                    let offset = dy
+                        .checked_mul(row_stride)
+                        .ok_or(DisplayError::InvalidArgument)?;
+                    let bytes = dh
+                        .checked_mul(row_stride)
+                        .ok_or(DisplayError::InvalidArgument)?;
+                    let pixel_start = offset / core::mem::size_of::<u32>();
+                    let pixel_count = bytes / core::mem::size_of::<u32>();
+                    // SAFETY: the full-width row range was validated above;
+                    // source and destination are disjoint user/kernel ranges.
+                    unsafe {
+                        copy_normalized_xrgb_pixels(
+                            (request.buffer_ptr as *const u8).add(offset),
+                            &mut entry.pixels[pixel_start..pixel_start + pixel_count],
+                        );
+                    }
+                } else {
+                    // The complete rectangle and every user row were
+                    // validated before entering the mutation phase. Resolve
+                    // the first source/destination row offsets once and
+                    // advance by the known surface strides.
+                    let mut source_offset = dy * row_stride + dx * 4;
+                    let mut destination_pixel_start = dy * width + dx;
+                    for row in 0..dh {
+                        // SAFETY: validation above proves each strided user
+                        // row is readable; the checked surface dimensions and
+                        // damage bounds prove each destination span is within
+                        // entry.pixels. The source and destination do not
+                        // alias because one is user memory and one is the
+                        // kernel-owned surface allocation.
+                        unsafe {
+                            copy_normalized_xrgb_pixels(
+                                (request.buffer_ptr as *const u8).add(source_offset),
+                                &mut entry.pixels
+                                    [destination_pixel_start..destination_pixel_start + dw],
+                            );
+                        }
+                        if row + 1 < dh {
+                            source_offset += row_stride;
+                            destination_pixel_start += width;
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+        let composition_started = crate::clock::performance_counter_nanos();
+        #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+        record_elapsed_ns(&PERF_SURFACE_COPY_NS, copy_started, composition_started);
+        for damage in &request.damages[..damage_count] {
+            let dx = damage.x as usize;
+            let dy = damage.y as usize;
+            let dw = damage.width as usize;
+            let dh = damage.height as usize;
+            display.renderer.surface_updated(
+                request.handle,
                 Rect {
+                    left: dx,
+                    top: dy,
+                    right: dx + dw,
+                    bottom: dy + dh,
+                },
+            );
+            if let Some(bounds) = clipped_screen_rect(
+                x,
+                y,
+                width,
+                height,
+                (dx, dy, dw, dh),
+                display.output.width(),
+                display.output.height(),
+            ) {
+                output_damages[output_damage_count] = Rect {
                     left: bounds.left,
                     top: bounds.top,
                     right: bounds.right,
                     bottom: bounds.bottom,
-                },
-            );
+                };
+                output_damage_count += 1;
+            }
+        }
+        #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+        let composition_finished = crate::clock::performance_counter_nanos();
+        #[cfg(all(target_os = "none", feature = "qemu-perf-counter"))]
+        record_elapsed_ns(
+            &PERF_COMPOSITION_NS,
+            composition_started,
+            composition_finished,
+        );
+        if output_damage_count != 0 {
+            compose_regions(display, &output_damages[..output_damage_count]);
         }
         Ok(())
     })
@@ -983,6 +1375,18 @@ mod tests {
     }
 
     #[test]
+    fn copies_and_normalizes_unaligned_xrgb_pixels_in_one_pass() {
+        let source = [0x00, 0x56, 0x34, 0x12, 0xAB, 0x21, 0x43, 0x65, 0xCD];
+        let mut pixels = [0u32; 2];
+        // SAFETY: source[1..9] contains exactly two readable, intentionally
+        // unaligned XRGB8888 pixels and pixels is a separate destination.
+        unsafe {
+            copy_normalized_xrgb_pixels(source.as_ptr().add(1), &mut pixels);
+        }
+        assert_eq!(pixels, [0x0012_3456, 0x0065_4321]);
+    }
+
+    #[test]
     fn generation_exhaustion_fails_closed_before_signed_wrap() {
         assert_eq!(next_generation(1), Some(2));
         assert_eq!(next_generation(i32::MAX as u32 - 1), Some(i32::MAX as u32));
@@ -1024,7 +1428,9 @@ mod tests {
         width: usize,
         height: usize,
         pixels: Vec<u32>,
+        region_writes: usize,
         presents: usize,
+        last_measure_scanout: Option<bool>,
     }
 
     impl TestScanout {
@@ -1033,7 +1439,9 @@ mod tests {
                 width,
                 height,
                 pixels: alloc::vec![fill; width * height],
+                region_writes: 0,
                 presents: 0,
+                last_measure_scanout: None,
             }
         }
     }
@@ -1048,8 +1456,32 @@ mod tests {
         fn put_xrgb_pixel(&mut self, x: usize, y: usize, pixel: u32) {
             self.pixels[y * self.width + x] = pixel;
         }
-        fn present(&mut self) {
+        fn write_xrgb_row(&mut self, x: usize, y: usize, pixels: &[u32]) {
+            let start = y * self.width + x;
+            self.pixels[start..start + pixels.len()].copy_from_slice(pixels);
+        }
+        fn write_xrgb_region(
+            &mut self,
+            x: usize,
+            y: usize,
+            pixels: &[u32],
+            source_width: usize,
+            source_x: usize,
+            source_y: usize,
+            width: usize,
+            height: usize,
+        ) {
+            self.region_writes += 1;
+            for row in 0..height {
+                let source_start = (source_y + row) * source_width + source_x;
+                let destination_start = (y + row) * self.width + x;
+                self.pixels[destination_start..destination_start + width]
+                    .copy_from_slice(&pixels[source_start..source_start + width]);
+            }
+        }
+        fn present(&mut self, measure_scanout: bool) {
             self.presents += 1;
+            self.last_measure_scanout = Some(measure_scanout);
         }
     }
 
@@ -1130,6 +1562,7 @@ mod tests {
                 right: 8,
                 bottom: 8,
             },
+            false,
         );
 
         assert_eq!(output.pixels[1 * 8 + 1], 0x00FF_0000);
@@ -1152,12 +1585,45 @@ mod tests {
                 right: 6,
                 bottom: 6,
             },
+            false,
         );
         assert_eq!(output.pixels[3 * 8 + 3], 0x00FF_0000);
         assert_eq!(output.pixels[4 * 8 + 4], 0x00FF_0000);
         assert_eq!(output.pixels[5 * 8 + 5], 0x0000_0011);
         assert_eq!(output.pixels[7 * 8 + 7], 0x0000_0011);
         assert_eq!(output.presents, 2);
+    }
+
+    #[test]
+    fn software_renderer_skips_console_copy_when_topmost_surface_covers_damage() {
+        let console = Surface::new(8, 8).unwrap();
+        let lower = test_entry(0, 0, 8, 8, 1, 0x00FF_0000);
+        let upper = test_entry(0, 0, 8, 8, 2, 0x0000_FF00);
+        let surfaces = [lower, upper];
+        let mut output = TestScanout::new(8, 8, 0x00AA_AAAA);
+        let mut renderer = SoftwareRenderer;
+
+        renderer.compose(
+            &console,
+            &surfaces,
+            &mut output,
+            Rect {
+                left: 1,
+                top: 2,
+                right: 7,
+                bottom: 6,
+            },
+            false,
+        );
+
+        for y in 2..6 {
+            for x in 1..7 {
+                assert_eq!(output.pixels[y * 8 + x], 0x0000_FF00);
+            }
+        }
+        assert_eq!(output.pixels[0], 0x00AA_AAAA);
+        assert_eq!(output.region_writes, 1);
+        assert_eq!(output.presents, 1);
     }
 
     #[test]
@@ -1178,6 +1644,7 @@ mod tests {
                 right: 3,
                 bottom: 3,
             },
+            false,
         );
 
         assert_eq!(output.pixels[0], 0x00AA_AAAA);
@@ -1251,6 +1718,54 @@ mod tests {
         cleanup_process_from(&mut display, other);
         assert_eq!(display.committed_bytes, 0);
         assert_eq!(scanout[5], 0x0000_0011);
+    }
+
+    #[test]
+    fn software_renderer_batches_disjoint_regions_into_one_present() {
+        let mut console = Surface::new(8, 8).unwrap();
+        console.fill_rect(0, 0, 8, 8, 0x0000_0011);
+        let mut output = TestScanout::new(8, 8, 0x00AA_AAAA);
+        let mut renderer = SoftwareRenderer;
+        let damages = [
+            Rect {
+                left: 0,
+                top: 0,
+                right: 2,
+                bottom: 2,
+            },
+            Rect {
+                left: 6,
+                top: 6,
+                right: 8,
+                bottom: 8,
+            },
+        ];
+
+        renderer.compose_regions(&console, &[], &mut output, &damages, false);
+
+        assert_eq!(output.pixels[0], 0x0000_0011);
+        assert_eq!(output.pixels[7 * 8 + 7], 0x0000_0011);
+        assert_eq!(output.pixels[3 * 8 + 3], 0x00AA_AAAA);
+        assert_eq!(output.presents, 1);
+    }
+
+    #[test]
+    fn renderer_forwards_scanout_measurement_scope() {
+        let console = Surface::new(4, 4).unwrap();
+        let damage = Rect {
+            left: 0,
+            top: 0,
+            right: 4,
+            bottom: 4,
+        };
+        let mut output = TestScanout::new(4, 4, 0);
+        let mut renderer = SoftwareRenderer;
+
+        compose_console_regions(&mut renderer, &console, &[], &mut output, &[damage]);
+        assert_eq!(output.last_measure_scanout, Some(false));
+
+        renderer.compose_regions(&console, &[], &mut output, &[damage], true);
+        assert_eq!(output.last_measure_scanout, Some(true));
     }
 
     #[test]
