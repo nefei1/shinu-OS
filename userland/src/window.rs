@@ -467,15 +467,36 @@ fn damage_merge_cost(left: WindowRect, right: WindowRect) -> Option<(u128, Windo
 /// overlap or touch. Other pairs use the full area calculation when selecting
 /// a minimum-overdraw merge at capacity.
 fn damage_zero_overdraw_union(left: WindowRect, right: WindowRect) -> Option<WindowRect> {
-    let merged = union_rect(left, right)?;
-    if contains_rect(left, right) || contains_rect(right, left) {
-        return Some(merged);
+    if left.width == 0 || left.height == 0 {
+        return Some(right);
+    }
+    if right.width == 0 || right.height == 0 {
+        return Some(left);
     }
 
     let left_right = i64::from(left.x).checked_add(i64::from(left.width))?;
     let right_right = i64::from(right.x).checked_add(i64::from(right.width))?;
     let left_bottom = i64::from(left.y).checked_add(i64::from(left.height))?;
     let right_bottom = i64::from(right.y).checked_add(i64::from(right.height))?;
+
+    // Check containment directly from the already-computed endpoints. Calling
+    // intersect_rect twice here repeated checked geometry work on the hottest
+    // path, and calculating the bounding union first did work even for L-shapes
+    // and disjoint rectangles that cannot be merged without overdraw.
+    if left.x <= right.x
+        && left.y <= right.y
+        && left_right >= right_right
+        && left_bottom >= right_bottom
+    {
+        return Some(left);
+    }
+    if right.x <= left.x
+        && right.y <= left.y
+        && right_right >= left_right
+        && right_bottom >= left_bottom
+    {
+        return Some(right);
+    }
 
     let same_horizontal_span = left.x == right.x && left_right == right_right;
     let vertical_intervals_touch =
@@ -484,9 +505,13 @@ fn damage_zero_overdraw_union(left: WindowRect, right: WindowRect) -> Option<Win
     let horizontal_intervals_touch =
         i64::from(left.x) <= right_right && i64::from(right.x) <= left_right;
 
-    (same_horizontal_span && vertical_intervals_touch
-        || same_vertical_span && horizontal_intervals_touch)
-        .then_some(merged)
+    if same_horizontal_span && vertical_intervals_touch
+        || same_vertical_span && horizontal_intervals_touch
+    {
+        union_rect(left, right)
+    } else {
+        None
+    }
 }
 
 /// Clips and coalesces a bounded damage batch before composition. Only merges
@@ -2217,6 +2242,29 @@ mod tests {
         );
         assert_eq!(
             damage_zero_overdraw_union(rect(0, 0, 10, 5), rect(5, 0, 5, 10)),
+            None
+        );
+
+        // Preserve the empty-rectangle behavior of union_rect.
+        assert_eq!(
+            damage_zero_overdraw_union(rect(3, 4, 0, 7), rect(20, 30, 5, 6)),
+            Some(rect(20, 30, 5, 6))
+        );
+
+        // A maximum-width containing rectangle is representable, but extending
+        // it by one pixel is not. The fast path must retain that distinction.
+        let maximum_width = WindowRect {
+            x: i32::MIN,
+            y: 0,
+            width: u32::MAX,
+            height: 1,
+        };
+        assert_eq!(
+            damage_zero_overdraw_union(maximum_width, rect(0, 0, 1, 1)),
+            Some(maximum_width)
+        );
+        assert_eq!(
+            damage_zero_overdraw_union(maximum_width, rect(i32::MAX, 0, 1, 1)),
             None
         );
     }
