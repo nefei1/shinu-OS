@@ -1687,9 +1687,19 @@ fn zero_overdraw_union_fast_path_matches_exact_merge_cost() {
     let mut seed = 0x7f4a_7c15u32;
     for case in 0..2048 {
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        let left = rect((seed % 80) as usize, ((seed >> 8) % 80) as usize, 1 + (seed % 20) as usize, 1 + (seed % 20) as usize);
+        let left = rect(
+            (seed % 80) as usize,
+            ((seed >> 8) % 80) as usize,
+            1 + (seed % 20) as usize,
+            1 + (seed % 20) as usize,
+        );
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        let right = rect((seed % 80) as usize, ((seed >> 8) % 80) as usize, 1 + ((seed >> 16) % 20) as usize, 1 + ((seed >> 24) % 20) as usize);
+        let right = rect(
+            (seed % 80) as usize,
+            ((seed >> 8) % 80) as usize,
+            1 + ((seed >> 16) % 20) as usize,
+            1 + ((seed >> 24) % 20) as usize,
+        );
         let (extra_area, combined) = exact_merge_cost(left, right);
         let expected = (extra_area == 0).then_some(combined);
         assert_eq!(
