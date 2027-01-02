@@ -461,6 +461,34 @@ fn damage_merge_cost(left: WindowRect, right: WindowRect) -> Option<(u128, Windo
     Some((damage_rect_area(merged).saturating_sub(covered), merged))
 }
 
+/// Fast exact-union check for the common non-overflow path. Two rectangles
+/// have a rectangular exact union when one contains the other, or when they
+/// share the same horizontal/vertical span and their other-axis intervals
+/// overlap or touch. Other pairs use the full area calculation when selecting
+/// a minimum-overdraw merge at capacity.
+fn damage_zero_overdraw_union(left: WindowRect, right: WindowRect) -> Option<WindowRect> {
+    let merged = union_rect(left, right)?;
+    if contains_rect(left, right) || contains_rect(right, left) {
+        return Some(merged);
+    }
+
+    let left_right = i64::from(left.x).checked_add(i64::from(left.width))?;
+    let right_right = i64::from(right.x).checked_add(i64::from(right.width))?;
+    let left_bottom = i64::from(left.y).checked_add(i64::from(left.height))?;
+    let right_bottom = i64::from(right.y).checked_add(i64::from(right.height))?;
+
+    let same_horizontal_span = left.x == right.x && left_right == right_right;
+    let vertical_intervals_touch =
+        i64::from(left.y) <= right_bottom && i64::from(right.y) <= left_bottom;
+    let same_vertical_span = left.y == right.y && left_bottom == right_bottom;
+    let horizontal_intervals_touch =
+        i64::from(left.x) <= right_right && i64::from(right.x) <= left_right;
+
+    (same_horizontal_span && vertical_intervals_touch
+        || same_vertical_span && horizontal_intervals_touch)
+        .then_some(merged)
+}
+
 /// Clips and coalesces a bounded damage batch before composition. Only merges
 /// pairs whose bounding rectangle adds no pixels beyond their exact union;
 /// overlapping L-shapes remain separate to avoid introducing overdraw.
@@ -484,16 +512,12 @@ fn normalize_composition_damage(
                     index += 1;
                     continue;
                 };
-                if let Some((extra_area, combined)) = damage_merge_cost(existing, merged) {
-                    if extra_area == 0 {
-                        merged = combined;
-                        count -= 1;
-                        output[index] = output[count];
-                        output[count] = None;
-                        changed = true;
-                    } else {
-                        index += 1;
-                    }
+                if let Some(combined) = damage_zero_overdraw_union(existing, merged) {
+                    merged = combined;
+                    count -= 1;
+                    output[index] = output[count];
+                    output[count] = None;
+                    changed = true;
                 } else {
                     index += 1;
                 }
@@ -894,15 +918,13 @@ impl WindowManager {
                 let Some(existing) = *region else {
                     continue;
                 };
-                if let Some((extra_area, union)) = damage_merge_cost(existing.0, merged) {
-                    if extra_area == 0 {
-                        // Merge only when the bounding rectangle adds no pixels
-                        // beyond the exact union. L-shaped overlap remains as
-                        // separate damage to avoid repainting its empty corner.
-                        merged = union;
-                        *region = None;
-                        changed = true;
-                    }
+                if let Some(union) = damage_zero_overdraw_union(existing.0, merged) {
+                    // Merge only when the bounding rectangle adds no pixels
+                    // beyond the exact union. L-shaped overlap remains as
+                    // separate damage to avoid repainting its empty corner.
+                    merged = union;
+                    *region = None;
+                    changed = true;
                 }
             }
         }
@@ -971,20 +993,18 @@ impl WindowManager {
                         let Some(current) = coalesced[merged_index] else {
                             break;
                         };
-                        if let Some((extra_area, combined)) =
-                            damage_merge_cost(existing.0, current.0)
+                        if let Some(combined) =
+                            damage_zero_overdraw_union(existing.0, current.0)
                         {
-                            if extra_area == 0 {
-                                coalesced[merged_index] = Some(DesktopDamage(combined));
-                                output_count -= 1;
-                                coalesced[index] = coalesced[output_count];
-                                coalesced[output_count] = None;
-                                if merged_index == output_count {
-                                    merged_index = index;
-                                }
-                                changed = true;
-                                continue;
+                            coalesced[merged_index] = Some(DesktopDamage(combined));
+                            output_count -= 1;
+                            coalesced[index] = coalesced[output_count];
+                            coalesced[output_count] = None;
+                            if merged_index == output_count {
+                                merged_index = index;
                             }
+                            changed = true;
+                            continue;
                         }
                         index += 1;
                     }
@@ -2157,6 +2177,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn zero_overdraw_union_fast_path_matches_exact_area_cost() {
+        let mut seed = 0x7f4a_7c15u32;
+        let bounds = rect(-8, -8, 24, 24);
+
+        for case in 0..2048 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let left_x = (seed % 25) as i32 - 8;
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let left_y = (seed % 25) as i32 - 8;
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let left_width = seed % 12 + 1;
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let left_height = seed % 12 + 1;
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let right_x = (seed % 25) as i32 - 8;
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let right_y = (seed % 25) as i32 - 8;
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let right_width = seed % 12 + 1;
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let right_height = seed % 12 + 1;
+            let left = rect(left_x, left_y, left_width, left_height);
+            let right = rect(right_x, right_y, right_width, right_height);
+
+            let expected = damage_merge_cost(left, right)
+                .and_then(|(extra_area, merged)| (extra_area == 0).then_some(merged));
+            assert_eq!(
+                damage_zero_overdraw_union(left, right),
+                expected,
+                "fast-path mismatch for generated pair {case}"
+            );
+        }
+
+        // Aligned overlapping spans merge exactly; an L-shaped overlap does not.
+        assert_eq!(
+            damage_zero_overdraw_union(rect(4, 2, 8, 4), rect(4, 5, 8, 4)),
+            Some(rect(4, 2, 8, 7))
+        );
+        assert_eq!(
+            damage_zero_overdraw_union(rect(0, 0, 10, 5), rect(5, 0, 5, 10)),
+            None
+        );
+        assert!(intersect_rect(bounds, rect(-4, -4, 8, 8)).is_some());
     }
 
     #[test]
