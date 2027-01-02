@@ -993,9 +993,7 @@ impl WindowManager {
                         let Some(current) = coalesced[merged_index] else {
                             break;
                         };
-                        if let Some(combined) =
-                            damage_zero_overdraw_union(existing.0, current.0)
-                        {
+                        if let Some(combined) = damage_zero_overdraw_union(existing.0, current.0) {
                             coalesced[merged_index] = Some(DesktopDamage(combined));
                             output_count -= 1;
                             coalesced[index] = coalesced[output_count];
