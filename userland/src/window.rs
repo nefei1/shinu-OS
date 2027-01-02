@@ -2270,6 +2270,122 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "host microbenchmark; run explicitly from the window-tests CI job"]
+    fn report_zero_overdraw_union_fast_path_cost() {
+        use std::time::Instant;
+
+        const PAIRS: usize = 1024;
+        const ITERATIONS: usize = 64;
+        const SAMPLES: usize = 21;
+
+        let mut contained = alloc::vec::Vec::with_capacity(PAIRS);
+        let mut aligned = alloc::vec::Vec::with_capacity(PAIRS);
+        let mut l_shaped = alloc::vec::Vec::with_capacity(PAIRS);
+        let mut disjoint = alloc::vec::Vec::with_capacity(PAIRS);
+
+        for index in 0..PAIRS {
+            let x = (index % 64) as i32;
+            let y = ((index / 64) % 64) as i32;
+            contained.push((
+                rect(-64, -64, 192, 192),
+                rect(
+                    x - 32,
+                    y - 32,
+                    1 + (index % 17) as u32,
+                    1 + (index % 19) as u32,
+                ),
+            ));
+            aligned.push((rect(-32, y, 64, 16), rect(-32, y + 8, 64, 16)));
+            l_shaped.push((rect(x, y, 64, 32), rect(x + 32, y + 16, 32, 64)));
+            disjoint.push((rect(x, y, 16, 16), rect(x + 128, y + 128, 16, 16)));
+        }
+
+        let workloads = [
+            ("contained", contained),
+            ("aligned-overlap", aligned),
+            ("l-shaped-overlap", l_shaped),
+            ("disjoint", disjoint),
+        ];
+
+        fn checksum(rect: WindowRect) -> u64 {
+            (rect.x as i64 as u64).rotate_left(7)
+                ^ (rect.y as i64 as u64).rotate_left(19)
+                ^ u64::from(rect.width).rotate_left(31)
+                ^ u64::from(rect.height)
+        }
+
+        for (name, pairs) in workloads.iter() {
+            for &(left, right) in pairs.iter() {
+                let exact = damage_merge_cost(left, right)
+                    .and_then(|(overdraw, merged)| (overdraw == 0).then_some(merged));
+                assert_eq!(
+                    damage_zero_overdraw_union(left, right),
+                    exact,
+                    "fast-path mismatch in {name}"
+                );
+            }
+
+            let measure_fast = || {
+                let start = Instant::now();
+                let mut total = 0u64;
+                for _ in 0..ITERATIONS {
+                    for &(left, right) in pairs.iter() {
+                        total = total.wrapping_add(
+                            damage_zero_overdraw_union(left, right)
+                                .map(checksum)
+                                .unwrap_or(0x9e37_79b9_7f4a_7c15),
+                        );
+                    }
+                }
+                core::hint::black_box(total);
+                start.elapsed().as_nanos() / (PAIRS * ITERATIONS) as u128
+            };
+
+            let measure_exact = || {
+                let start = Instant::now();
+                let mut total = 0u64;
+                for _ in 0..ITERATIONS {
+                    for &(left, right) in pairs.iter() {
+                        total = total.wrapping_add(
+                            damage_merge_cost(left, right)
+                                .and_then(|(overdraw, merged)| {
+                                    (overdraw == 0).then_some(merged)
+                                })
+                                .map(checksum)
+                                .unwrap_or(0x9e37_79b9_7f4a_7c15),
+                        );
+                    }
+                }
+                core::hint::black_box(total);
+                start.elapsed().as_nanos() / (PAIRS * ITERATIONS) as u128
+            };
+
+            let mut fast_samples = alloc::vec::Vec::with_capacity(SAMPLES);
+            let mut exact_samples = alloc::vec::Vec::with_capacity(SAMPLES);
+            for sample in 0..SAMPLES {
+                if sample % 2 == 0 {
+                    fast_samples.push(measure_fast());
+                    exact_samples.push(measure_exact());
+                } else {
+                    exact_samples.push(measure_exact());
+                    fast_samples.push(measure_fast());
+                }
+            }
+            fast_samples.sort_unstable();
+            exact_samples.sort_unstable();
+
+            let fast_median = fast_samples[SAMPLES / 2];
+            let exact_median = exact_samples[SAMPLES / 2];
+            let fast_p95 = fast_samples[(SAMPLES - 1) * 95 / 100];
+            let exact_p95 = exact_samples[(SAMPLES - 1) * 95 / 100];
+            println!(
+                "damage-union {name}: fast median={fast_median}ns/op p95={fast_p95}ns/op; exact median={exact_median}ns/op p95={exact_p95}ns/op; median speedup={:.2}x",
+                exact_median as f64 / fast_median.max(1) as f64
+            );
+        }
+    }
+
+    #[test]
     fn composition_damage_normalization_preserves_l_shaped_union_without_overdraw() {
         let tile = rect(0, 0, 100, 100);
         let mut damages = [None; 16];
