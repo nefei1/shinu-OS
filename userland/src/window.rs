@@ -1556,10 +1556,9 @@ impl WindowManager {
         // focus notifications must not consume z-order values or invalidate
         // the retained render plan and framebuffer.
         if self.focused == Some(id)
-            && self
-                .slots
-                .iter()
-                .all(|slot| !slot.active || slot.z_order <= self.slots[id.slot()].z_order)
+            && self.slots.iter().all(|slot| {
+                !slot.active || !slot.visible || slot.z_order <= self.slots[id.slot()].z_order
+            })
         {
             return Ok(());
         }
@@ -2968,6 +2967,29 @@ mod tests {
         assert_eq!(manager.focused(), Some(upper));
         assert_eq!(manager.slot(upper).unwrap().z_order, focused_z_order);
         assert_eq!(manager.slot(lower).unwrap().z_order, lower_z_order);
+        assert!(!manager.render_plan_dirty.get());
+        assert_eq!(manager.pending_damage(), None);
+    }
+
+    #[test]
+    fn focusing_already_focused_window_ignores_higher_hidden_windows() {
+        let mut manager = WindowManager::new();
+        let focused = manager.create(rect(10, 20, 120, 90), b"Focused").unwrap();
+        manager.focus(focused).unwrap();
+
+        let hidden = manager.create(rect(60, 50, 120, 90), b"Hidden").unwrap();
+        assert!(manager.slot(hidden).unwrap().z_order > manager.slot(focused).unwrap().z_order);
+        manager.set_visible(hidden, false).unwrap();
+        manager.clear_damage();
+        manager.prepare_render_plan();
+
+        let focused_z_order = manager.slot(focused).unwrap().z_order;
+        let hidden_z_order = manager.slot(hidden).unwrap().z_order;
+        manager.focus(focused).unwrap();
+
+        assert_eq!(manager.focused(), Some(focused));
+        assert_eq!(manager.slot(focused).unwrap().z_order, focused_z_order);
+        assert_eq!(manager.slot(hidden).unwrap().z_order, hidden_z_order);
         assert!(!manager.render_plan_dirty.get());
         assert_eq!(manager.pending_damage(), None);
     }
