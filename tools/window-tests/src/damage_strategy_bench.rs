@@ -157,6 +157,31 @@ fn exact_merge_cost(left: Rect, right: Rect) -> (u128, Rect) {
     )
 }
 
+/// Returns the exact rectangular union without calculating areas. This is
+/// the common path used while the bounded region list has free capacity.
+fn zero_overdraw_union(left: Rect, right: Rect) -> Option<Rect> {
+    let combined = union(left, right);
+    let left_contains = left.left <= right.left
+        && left.top <= right.top
+        && left.right >= right.right
+        && left.bottom >= right.bottom;
+    let right_contains = right.left <= left.left
+        && right.top <= left.top
+        && right.right >= left.right
+        && right.bottom >= left.bottom;
+    if left_contains || right_contains {
+        return Some(combined);
+    }
+
+    let same_horizontal_span = left.left == right.left && left.right == right.right;
+    let vertical_intervals_touch = left.top <= right.bottom && right.top <= left.bottom;
+    let same_vertical_span = left.top == right.top && left.bottom == right.bottom;
+    let horizontal_intervals_touch = left.left <= right.right && right.left <= left.right;
+    (same_horizontal_span && vertical_intervals_touch
+        || same_vertical_span && horizontal_intervals_touch)
+        .then_some(combined)
+}
+
 /// Bounded region candidate that coalesces the least expensive pair when
 /// the fixed region capacity is reached, instead of repainting the full output.
 struct GreedyRegionDamage {
@@ -184,8 +209,7 @@ impl GreedyRegionDamage {
             let mut index = 0;
             while index < self.count {
                 let existing = self.rects[index];
-                let (extra_area, combined) = exact_merge_cost(existing, merged);
-                if extra_area == 0 {
+                if let Some(combined) = zero_overdraw_union(existing, merged) {
                     merged = combined;
                     self.count -= 1;
                     self.rects[index] = self.rects[self.count];
@@ -1656,6 +1680,33 @@ fn adaptive_damage_promotes_dense_regions_but_preserves_sparse_damage() {
     let sparse_output = adaptive_output(&sparse);
     assert_eq!(sparse_output.len(), 4);
     metrics(&sparse_output, &coverage(&sparse));
+}
+
+#[test]
+fn zero_overdraw_union_fast_path_matches_exact_merge_cost() {
+    let mut seed = 0x7f4a_7c15u32;
+    for case in 0..2048 {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let left = rect((seed % 80) as usize, (seed >> 8 % 80) as usize, 1 + (seed % 20) as usize, 1 + (seed % 20) as usize);
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let right = rect((seed % 80) as usize, ((seed >> 8) % 80) as usize, 1 + ((seed >> 16) % 20) as usize, 1 + ((seed >> 24) % 20) as usize);
+        let (extra_area, combined) = exact_merge_cost(left, right);
+        let expected = (extra_area == 0).then_some(combined);
+        assert_eq!(
+            zero_overdraw_union(left, right),
+            expected,
+            "fast-path mismatch for generated pair {case}"
+        );
+    }
+
+    assert_eq!(
+        zero_overdraw_union(rect(4, 2, 8, 4), rect(4, 5, 8, 4)),
+        Some(rect(4, 2, 8, 7))
+    );
+    assert_eq!(
+        zero_overdraw_union(rect(0, 0, 10, 5), rect(5, 0, 5, 10)),
+        None
+    );
 }
 
 #[test]
